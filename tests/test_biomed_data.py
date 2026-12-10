@@ -45,6 +45,20 @@ class BiomedDataTests(unittest.TestCase):
             self.assertNotIn(excluded, result["body"])
         self.assertEqual(extract_biomed(raw.replace("Statements", "Unknown footer").replace("References", "Unknown refs").replace("Funding", "Unknown support"), "frontiers")["reason"], "parse_failed")
 
+    def test_mdpi_named_sections_inside_article_contents(self):
+        raw = metadata("mdpi") + """<article><section id="Elsewhere"><h2>Navigation</h2>MENU</section>
+        <div id="article-contents"><div><section id="html-abstract"><h2>Abstract</h2>ABSTRACT ONLY</section></div>
+        <div><section id="Introduction"><h2>1. Introduction</h2><p>Cell proteins regulate genes.</p>
+        <section id="Detail"><h3>1.1. Detail</h3><p>NESTED ONCE.</p></section></section></div>
+        <div><section id="ResultsandDiscussion"><h2>2. Results and Discussion</h2><p>Immune cells responded.</p></section></div>
+        <div><section id="html-references_list"><h2>References</h2>BIBLIOGRAPHY</section></div></div></article>"""
+        self.assertEqual(extract_biomed(raw, "mdpi", legacy=True)["reason"], "parse_failed")
+        result = extract_biomed(raw, "mdpi")
+        self.assertEqual(result["body_sections"], ["introduction", "results and discussion"])
+        self.assertEqual(result["body"].count("NESTED ONCE."), 1)
+        for excluded in ("MENU", "ABSTRACT ONLY", "BIBLIOGRAPHY"):
+            self.assertNotIn(excluded, result["body"])
+
     def test_rejected_types_unknown_layout_and_non_biomedical_mdpi(self):
         self.assertEqual(extract_biomed(metadata("mdpi", "Correction"), "mdpi")["reason"], "retracted_or_correction")
         self.assertEqual(extract_biomed(metadata("frontiers", "Editorial"), "frontiers")["reason"], "not_research_article")

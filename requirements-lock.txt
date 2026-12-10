@@ -4,6 +4,7 @@ chardet==5.2.0
 charset-normalizer==3.5.3
 contourpy==1.4.0
 cycler==0.12.1
+dnspython==2.9.2
 fonttools==4.69.1
 idna==3.21
 kiwisolver==1.5.1
@@ -12,6 +13,7 @@ numpy==2.5.5
 packaging==26.4
 pillow==13.0.0
 Protego==0.7.0
+pymongo==4.15.5
 pyparsing==3.3.3
 pypdf==5.1.0
 python-dateutil==4.0.0

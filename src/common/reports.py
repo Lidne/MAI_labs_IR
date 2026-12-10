@@ -1,4 +1,4 @@
-"""Обновление фактических результатов и сборка семи отчётов с кириллицей."""
+"""Обновление фактических результатов и сборка общего отчёта с кириллицей."""
 import argparse
 from datetime import datetime
 import hashlib
@@ -7,10 +7,14 @@ import os
 from pathlib import Path
 import re
 import statistics
+from tempfile import TemporaryDirectory
 from xml.sax.saxutils import escape as xml_escape
 from zoneinfo import ZoneInfo
 
 LABS = ("01", "02", "03", "04", "05", "07", "08")
+REPORT_TITLE = "Отчет по лабораторным курса инф. поиск"
+REPORT_MARKDOWN = Path("reports") / (REPORT_TITLE + ".md")
+REPORT_PDF = Path("reports") / (REPORT_TITLE + ".pdf")
 START = "<!-- GENERATED_RESULTS_START -->"
 END = "<!-- GENERATED_RESULTS_END -->"
 INVALIDATED_SNAPSHOTS = {"c98b36decbd8bef4d46c0c263a0ef588bc015e3a8480f0e3aa88e4621e3c9ca9"}
@@ -211,15 +215,18 @@ def inline(text):
     return text
 
 
-def render_pdf(markdown, path, person, title, date):
+def render_pdf(markdown, path, person, date, sections):
+    import reportlab
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_CENTER, TA_RIGHT
     from reportlab.lib.pagesizes import A4
-    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, PageBreak, LongTable, TableStyle, Image
+    from reportlab.platypus.tableofcontents import TableOfContents
+    import pypdf
     from pypdf import PdfReader
 
     font_root = Path("/usr/share/fonts/truetype/dejavu")
@@ -228,18 +235,25 @@ def render_pdf(markdown, path, person, title, date):
     pdfmetrics.registerFontFamily("DejaVu", normal="DejaVu", bold="DejaVuBold", italic="DejaVu", boldItalic="DejaVuBold")
     body = ParagraphStyle("RussianBody", fontName="DejaVu", fontSize=9, leading=13, spaceAfter=7, wordWrap="CJK")
     heading = ParagraphStyle("RussianHeading", parent=body, fontName="DejaVuBold", fontSize=13, leading=17, spaceBefore=13, spaceAfter=9, keepWithNext=True)
+    chapter = ParagraphStyle("RussianChapter", parent=heading, fontSize=15, leading=20, spaceBefore=0, spaceAfter=14)
     small = ParagraphStyle("RussianSmall", parent=body, fontSize=7.5, leading=10, spaceAfter=0)
     code = ParagraphStyle("RussianCode", parent=small, fontName="DejaVuMono", fontSize=7, leading=10, backColor=colors.HexColor("#f1f3f5"), spaceAfter=6)
     center = ParagraphStyle("RussianCenter", parent=body, alignment=TA_CENTER, fontSize=12, leading=18)
+    cover_title = ParagraphStyle("RussianTitle", parent=center, fontName="DejaVuBold", fontSize=15, leading=20)
     right = ParagraphStyle("RussianRight", parent=body, alignment=TA_RIGHT)
     story = [Paragraph("Московский авиационный институт<br/>(национальный исследовательский университет)", center), Spacer(1, 15 * mm),
              Paragraph("Факультет информационных технологий<br/>и прикладной математики", center), Spacer(1, 10 * mm),
              Paragraph("Кафедра вычислительной математики и программирования", center), Spacer(1, 18 * mm),
-             Paragraph(inline(title), heading), Paragraph("Курс «Информационный поиск»", center), Spacer(1, 18 * mm),
+             Paragraph(inline(REPORT_TITLE), cover_title), Paragraph("Курс «Информационный поиск»", center), Spacer(1, 18 * mm),
              Paragraph("Студент: " + inline(person["фио"]), right), Paragraph("Группа: " + inline(person["группа"]), right),
              Paragraph("Дата формирования: " + date, right), Paragraph("Оценка: __________________", right), Paragraph("Подпись: _________________", right),
              Spacer(1, 15 * mm), Paragraph("Москва, " + date[:4], center), PageBreak()]
+    contents = TableOfContents()
+    contents.levelStyles = [ParagraphStyle("RussianContents", parent=body, fontSize=10, leading=16)]
+    contents.dotsMinLevel = 0
+    story.extend([Paragraph("Оглавление", chapter), contents])
     lines = markdown.splitlines()
+    bookmarks = {title: "lab" + lab for lab, title in sections.items()}
     index = 0
     while index < len(lines):
         line = lines[index]
@@ -283,7 +297,11 @@ def render_pdf(markdown, path, person, title, date):
             story.extend([table, Spacer(1, 5 * mm)])
             continue
         if line.startswith("#"):
-            story.append(Paragraph(inline(line.lstrip("# ")), heading))
+            title = line.lstrip("# ")
+            if line.startswith("## ") and title in bookmarks:
+                story.extend([PageBreak(), Paragraph(inline(title), chapter)])
+            else:
+                story.append(Paragraph(inline(title), heading))
         else:
             paragraph = [line]
             while index + 1 < len(lines) and lines[index + 1].strip() and not lines[index + 1].startswith(("#", "|", "```", "<!--", "- ")):
@@ -295,13 +313,42 @@ def render_pdf(markdown, path, person, title, date):
         canvas.setFont("DejaVu", 8)
         canvas.drawRightString(190 * mm, 12 * mm, str(document.page))
     doc = SimpleDocTemplate(str(path), pagesize=A4, leftMargin=20 * mm, rightMargin=20 * mm, topMargin=18 * mm, bottomMargin=20 * mm,
-                            title=title, author=person["фио"])
-    doc.build(story, onFirstPage=footer, onLaterPages=footer)
+                            title=REPORT_TITLE, author=person["фио"])
+
+    def register_section(flowable):
+        if isinstance(flowable, Paragraph) and flowable.style is chapter:
+            title = flowable.getPlainText()
+            if title in bookmarks:
+                key = bookmarks[title]
+                doc.canv.bookmarkPage(key)
+                doc.canv.addOutlineEntry(title, key)
+                doc.notify("TOCEntry", (0, title, doc.page, key))
+
+    doc.afterFlowable = register_section
+    doc.multiBuild(story, onFirstPage=footer, onLaterPages=footer)
     reader = PdfReader(str(path))
-    extracted = "\n".join(page.extract_text() or "" for page in reader.pages)
-    if len(reader.pages) < 2 or person["фио"] not in extracted or "Информационный поиск" not in extracted:
+    page_texts = [page.extract_text() or "" for page in reader.pages]
+    cover = " ".join(page_texts[0].split())
+    if REPORT_TITLE not in cover or person["фио"] not in cover or person["группа"] not in cover:
         raise ValueError(f"Не прошла проверка кириллицы/титула: {path}")
-    return {"pages": len(reader.pages), "extracted_characters": len(extracted), "cyrillic_verified": True}
+    outline = reader.outline
+    if [entry.title for entry in outline] != list(sections.values()):
+        raise ValueError(f"Не прошла проверка порядка разделов: {path}")
+    section_pages = {}
+    previous_page = 2
+    for lab, entry in zip(sections, outline):
+        page = reader.get_destination_page_number(entry) + 1
+        if page <= previous_page or entry.title not in " ".join(page_texts[page - 1].split()):
+            raise ValueError(f"Не прошла проверка страницы ЛР{lab}: {path}")
+        section_pages[lab] = page
+        previous_page = page
+    return {
+        "pages": len(reader.pages),
+        "extracted_characters": sum(map(len, page_texts)),
+        "cyrillic_verified": True,
+        "section_pages": section_pages,
+        "versions": {"reportlab": reportlab.Version, "pypdf": pypdf.__version__},
+    }
 
 
 def main():
@@ -317,6 +364,9 @@ def main():
         benchmarks = [(path, metadata) for path, metadata in benchmarks if metadata.get("source_snapshot_sha256") == snapshot_hash]
     date = datetime.now(ZoneInfo("Europe/Moscow")).strftime("%Y-%m-%d")
     manifest = {"date": date, "complete_acceptance": False, "snapshot": str(args.snapshot), "reports": {}}
+    sections = {}
+    chapters = []
+    updated_sources = {}
     for lab in LABS:
         directory = Path("reports") / ("lab" + lab)
         markdown_path = directory / "report.md"
@@ -329,14 +379,31 @@ def main():
         lab_results, complete = collect_results(args.snapshot, lab, pipelines, benchmarks, snapshot_hash)
         manifest["complete_acceptance"] = complete
         text = before + START + "\n" + lab_results + "\n" + END + after
-        markdown_path.write_text(text, encoding="utf-8")
-        title = text.splitlines()[0].lstrip("# ")
-        validation = render_pdf(text, directory / "report.pdf", person, title, date)
-        manifest["reports"][lab] = {**validation, "sha256": {name: digest(directory / name) for name in ("report.md", "report.pdf", "README-run.md")}}
-        print(f"ЛР{lab}: PDF проверен, страниц {validation['pages']}; {'приёмка подтверждена' if complete else 'НЕПОЛНАЯ ПРИЁМКА'}")
+        title, body = text.split("\n", 1)
+        sections[lab] = title.removeprefix("# ")
+        body = re.sub(r"(?m)^Студент:.*\n", "", body, count=1)
+        chapters.append("#" + title + "\n\n" + re.sub(r"(?m)^(#{2,5} )", r"#\1", body.strip()))
+        updated_sources[lab] = (markdown_path, text)
+    body = "\n\n".join(chapters) + "\n"
+    with TemporaryDirectory(dir=REPORT_PDF.parent) as temporary:
+        staged_pdf = Path(temporary) / REPORT_PDF.name
+        validation = render_pdf(body, staged_pdf, person, date, sections)
+        REPORT_MARKDOWN.write_text(
+            f"# {REPORT_TITLE}\n\nСтудент: {person['фио']}. Группа: {person['группа']}. Дата формирования: {date}.\n\n" + body,
+            encoding="utf-8",
+        )
+        staged_pdf.replace(REPORT_PDF)
+    for lab, (source, text) in updated_sources.items():
+        source.write_text(text, encoding="utf-8")
+        manifest["reports"][lab] = {"sha256": {name: digest(source.with_name(name)) for name in ("report.md", "README-run.md")}}
+    manifest["combined_report"] = {
+        **validation,
+        "files": {path.as_posix(): {"sha256": digest(path)} for path in (REPORT_MARKDOWN, REPORT_PDF)},
+    }
     target = Path("artifacts/reports")
     target.mkdir(parents=True, exist_ok=True)
     (target / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"{REPORT_PDF}: PDF проверен, страниц {validation['pages']}; {'приёмка подтверждена' if complete else 'НЕПОЛНАЯ ПРИЁМКА'}")
 
 
 if __name__ == "__main__":

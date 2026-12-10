@@ -14,7 +14,7 @@ make pipeline SNAPSHOT=data/snapshots/biomed-tested
 make reports SNAPSHOT=data/snapshots/biomed-tested
 ```
 
-Окружение создаётся один раз. Полный сбор запускается командой `make collect-biomed`. После статуса complete используйте команды экспорта и индексации из корневого README.md вместе с полученным `biomed.sqlite.export-exclusions.json`. Папка нового снимка должна отсутствовать.
+Окружение создаётся один раз. Полный сбор в MongoDB запускается командой `make collect-biomed`. После статуса complete используйте команды экспорта и индексации из корневого README.md вместе с файлом `ir_biomed.mongo.export-exclusions.json`. Папка нового снимка должна отсутствовать.
 
 `--freeze-raw` удерживает flock, выполняет WAL checkpoint и создаёт source.sqlite как hardlink, без второй физической копии большого HTML. Маркеры .frozen.json запрещают writer исходной БД и снимка. Не удалять маркер и не выполнять recheck frozen-файла; hardlink нельзя изменять сторонним инструментом. При активном писателе или провале --require-full команда отказывает. Эта операция предназначена для завершённого сбора, не для продолжающегося пилота.
 

@@ -1,0 +1,32 @@
+# make collect-biomed готовит очередь из Sitemap и останавливается на 31000 пригодных статей.
+db:
+  driver: mongo
+  database: ir_biomed
+logic:
+  mode: crawl
+  delay_seconds: 2.5
+  recheck_after_seconds: 604800
+  max_documents: 48000
+  eligible_target: 31000
+  max_frontier_urls: 200000
+  request_timeout_seconds: 45
+  max_attempts: 3
+  max_response_bytes: 8388608
+  max_redirects: 5
+  min_free_disk_bytes: 26843545600
+  user_agent: MAI-IR-StudentCrawler/1.0
+sources:
+  - id: mdpi
+    seeds: [https://www.mdpi.com/1422-0067/19/11/3292]
+    allowed_hosts: [www.mdpi.com]
+    allowed_path_prefixes: [/1422-0067/]
+    document_pattern: '^/1422-0067/[0-9]+/[0-9]+/[0-9]+/?$'
+    follow_links: false
+    encoding: utf-8
+  - id: frontiers
+    seeds: [https://www.frontiersin.org/journals/neuroscience/articles/10.3389/fnins.2010.00058/full]
+    allowed_hosts: [www.frontiersin.org]
+    allowed_path_prefixes: [/journals/]
+    document_pattern: '^/journals/[^/]+/articles/10\.3389/(fimmu|fmicb|fcell|fphys|fnins|fmed|fonc|fgene|fcimb|fnut)\.[0-9]{4}\.[0-9]+/full$'
+    follow_links: false
+    encoding: utf-8

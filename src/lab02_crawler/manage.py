@@ -1,5 +1,6 @@
 """Управление отдельным процессом робота в Linux: start/status/stop CONFIG."""
 import argparse
+from contextlib import closing
 import fcntl
 import json
 import os
@@ -10,9 +11,11 @@ import subprocess
 import sys
 import time
 from main import load_config
+from pymongo.errors import PyMongoError
+from storage import open_store
 
 
-def status(database):
+def status(database, config):
     lock_path = Path(str(database) + ".lock")
     locked = False
     pid = None
@@ -27,7 +30,11 @@ def status(database):
                 locked = True
     result = {"pid": pid, "running": locked, "database": str(database),
               "frozen": Path(str(database) + ".frozen.json").exists()}
-    if database.exists():
+    if config["db"]["driver"] == "mongo":
+        with closing(open_store(config)) as store:
+            result.update(store.progress(), database=config["mongo_database"],
+                          target=config["logic"].get("eligible_target"))
+    elif database.exists():
         try:
             with sqlite3.connect("file:" + str(database) + "?mode=ro", uri=True) as db:
                 result["last_progress_at"] = db.execute("SELECT max(timestamp) FROM events").fetchone()[0]
@@ -49,7 +56,13 @@ def main():
     config_path = Path(args.config).resolve()
     config = load_config(config_path)
     database = config["database_path"]
-    state = status(database)
+    script = (Path(__file__).resolve().parents[1] / "lab01_corpus/biomed_collect.py"
+              if config["logic"].get("eligible_target") else Path(__file__).with_name("main.py"))
+    command = [sys.executable, str(script)]
+    if script.name == "biomed_collect.py":
+        command.append("--config")
+    command.append(str(config_path))
+    state = status(database, config)
     if args.action == "start":
         if state["frozen"]:
             raise ValueError("БД заморожена снимком; запуск писателя запрещён")
@@ -58,7 +71,7 @@ def main():
         database.parent.mkdir(parents=True, exist_ok=True)
         log_path = Path(str(database) + ".log")
         with log_path.open("a", encoding="utf-8") as log:
-            process = subprocess.Popen([sys.executable, str(Path(__file__).with_name("main.py")), str(config_path)],
+            process = subprocess.Popen(command,
                                        stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
                                        close_fds=True)
         run = {"pid": process.pid, "started_at": int(time.time()), "config": str(config_path),
@@ -68,10 +81,10 @@ def main():
             time.sleep(0.1)
             if process.poll() is not None:
                 break
-            state = status(database)
+            state = status(database, config)
             if state["running"] and state["pid"] == process.pid:
                 break
-        state = status(database)
+        state = status(database, config)
         state["launch"] = run
         exit_code = process.poll()
         if exit_code is not None and exit_code != 0:
@@ -86,7 +99,7 @@ def main():
     elif args.action == "stop" and state["running"]:
         pid = state["pid"]
         command = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
-        if str(Path(__file__).with_name("main.py")).encode() not in command or str(config_path).encode() not in command:
+        if str(script).encode() not in command or str(config_path).encode() not in command:
             raise ValueError("PID не соответствует конфигурации, сигнал не отправлен")
         os.kill(pid, signal.SIGTERM)
         state["stop_requested_at"] = int(time.time())
@@ -97,6 +110,6 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (ValueError, OSError, sqlite3.Error) as error:
+    except (ValueError, OSError, sqlite3.Error, PyMongoError) as error:
         print("Ошибка управления: " + str(error), file=sys.stderr)
         sys.exit(2)

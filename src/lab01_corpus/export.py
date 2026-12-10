@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter
 import hashlib
+from itertools import chain
 import json
 from pathlib import Path
 import sqlite3
@@ -10,8 +11,9 @@ import struct
 import sys
 import tempfile
 import time
+from pymongo.errors import PyMongoError
 
-from extract import EXTRACTION_VERSION, extract
+from extract import EXTRACTION_VERSION, LEGACY_EXTRACTION_VERSION, SYNTHETIC_SOURCE, extract
 
 
 def read_exclusions(exclusions=None):
@@ -28,8 +30,8 @@ def read_exclusions(exclusions=None):
     return exclusion_bytes, exclusion_rules
 
 
-def qualify(raw_html, source, url, rules, minimum_words):
-    result = extract(raw_html, source)
+def qualify(raw_html, source, url, rules, minimum_words, extraction_version=EXTRACTION_VERSION):
+    result = extract(raw_html, source, extraction_version)
     reason = result.get("reason")
     if url in rules:
         reason = rules[url]["reason"]
@@ -45,12 +47,15 @@ def qualify(raw_html, source, url, rules, minimum_words):
     return result, reason, doi
 
 
-def export(database, destination, minimum_words=2000, require_full=False, exclusions=None, freeze_raw=False):
+def export(database, destination, minimum_words=2000, require_full=False, exclusions=None, freeze_raw=False,
+           extraction_version=EXTRACTION_VERSION, *, mongo_config=None, supplement=None):
     destination = Path(destination)
     if destination.exists():
         raise ValueError("готовый снимок не перезаписывается: " + str(destination))
     if minimum_words < 0:
         raise ValueError("min-words должен быть неотрицательным")
+    if supplement is not None and (freeze_raw or require_full):
+        raise ValueError("Дополнение требует копии БД и допускает только смешанный снимок")
     exclusion_bytes, exclusion_rules = read_exclusions(exclusions)
     destination.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=destination.name + ".tmp-", dir=destination.parent))
@@ -63,12 +68,16 @@ def export(database, destination, minimum_words=2000, require_full=False, exclus
             frozen = FrozenRaw(database, staging / "source.sqlite")
             snapshot = sqlite3.connect((staging / "source.sqlite").resolve().as_uri() + "?mode=ro", uri=True)
         else:
-            source = sqlite3.connect("file:" + str(Path(database).resolve()) + "?mode=ro", uri=True)
             snapshot = sqlite3.connect(staging / "source.sqlite")
-            try:
-                source.backup(snapshot)
-            finally:
-                source.close()
+            if mongo_config:
+                from mongo_snapshot import copy_mongo
+                copy_mongo(mongo_config, snapshot)
+            else:
+                source = sqlite3.connect(Path(database).resolve().as_uri() + "?mode=ro", uri=True)
+                try:
+                    source.backup(snapshot)
+                finally:
+                    source.close()
     except Exception:
         if snapshot:
             snapshot.close()
@@ -83,15 +92,26 @@ def export(database, destination, minimum_words=2000, require_full=False, exclus
     lengths = []
     try:
         snapshot.execute("CREATE TEMP TABLE accepted(url TEXT PRIMARY KEY, extracted TEXT NOT NULL, text_sha256 TEXT UNIQUE NOT NULL, doi TEXT UNIQUE)")
+        # The UTF-8 URL index supplies byte order without sorting gigabytes of HTML.
+        utf8 = snapshot.execute("PRAGMA encoding").fetchone()[0] == "UTF-8"
+        url_order = "documents.url" if utf8 else "CAST(documents.url AS BLOB)"
+        rows = chain(
+            snapshot.execute(f"SELECT * FROM documents WHERE source <> ? ORDER BY {url_order}", (SYNTHETIC_SOURCE,)),
+            snapshot.execute(f"SELECT * FROM documents WHERE source = ? ORDER BY {url_order}", (SYNTHETIC_SOURCE,)),
+        )
+        if supplement is not None:
+            rows = chain(rows, supplement(snapshot, source_counts))
         with (staging / "rejections.jsonl").open("w", encoding="utf-8", newline="\n") as audit:
-            for row in snapshot.execute("SELECT * FROM documents ORDER BY CAST(url AS BLOB)"):
+            for row in rows:
                 result, reason, doi = qualify(row["raw_html"], row["source"], row["url"],
-                                              exclusion_rules["urls"], minimum_words)
+                                              exclusion_rules["urls"], minimum_words, extraction_version)
                 if not reason and doi and snapshot.execute("SELECT 1 FROM accepted WHERE doi=?", (doi,)).fetchone():
                     reason = "duplicate_doi"
                 if not reason and snapshot.execute("SELECT 1 FROM accepted WHERE text_sha256=?", (result["text_sha256"],)).fetchone():
                     reason = "duplicate_content"
                 if reason:
+                    if supplement is not None and row["source"] == SYNTHETIC_SOURCE:
+                        raise ValueError(f"Отклонён сгенерированный документ {row['url']}: {reason}")
                     rejected[reason] += 1
                     audit.write(json.dumps({"url": row["url"], "source": row["source"], "reason": reason,
                                             "word_count": result.get("word_count")}, ensure_ascii=False) + "\n")
@@ -105,15 +125,20 @@ def export(database, destination, minimum_words=2000, require_full=False, exclus
                 lengths.append(result["word_count"])
         if not accepted_count:
             raise ValueError("ни одного пригодного документа; пустой снимок не публикуется")
-        if require_full and (not 30000 <= accepted_count <= 50000 or len(source_counts) < 2 or minimum_words < 2000):
+        synthetic_count = source_counts.get(SYNTHETIC_SOURCE, 0)
+        full_corpus = (not synthetic_count and 30000 <= accepted_count <= 50000 and
+                       len(source_counts) >= 2 and minimum_words >= 2000)
+        if require_full and synthetic_count:
+            raise ValueError("--require-full принимает только корпус из оригинальных статей")
+        if require_full and not full_corpus:
             raise ValueError("полный корпус требует 30000–50000 статей, >=2000 слов и >=2 источников")
-        biomed_sources = {"mdpi", "frontiers"}
+        biomed_sources = {"mdpi", "frontiers", SYNTHETIC_SOURCE}
         is_biomed = bool(set(source_counts) & biomed_sources)
         if is_biomed and not set(source_counts) <= biomed_sources:
             raise ValueError("Биомедицинские и прежние документы нельзя смешивать в одном снимке")
         with (staging / "corpus.bin").open("wb") as binary, (staging / "documents.jsonl").open("w", encoding="utf-8", newline="\n") as metadata:
             binary.write(struct.pack("<8sIIQQ", b"IRCORP01", 1, 32, accepted_count, 0))
-            selected = snapshot.execute("SELECT documents.*,accepted.extracted FROM documents JOIN accepted USING(url) ORDER BY CAST(url AS BLOB)")
+            selected = snapshot.execute(f"SELECT documents.*,accepted.extracted FROM documents JOIN accepted USING(url) ORDER BY {url_order}")
             for doc_id, row in enumerate(selected, 1):
                 result = json.loads(row["extracted"])
                 fields = [result["title"], row["url"], row["source"], result["text"]]
@@ -131,21 +156,26 @@ def export(database, destination, minimum_words=2000, require_full=False, exclus
                     "raw_html_bytes": len(row["raw_html"].encode("utf-8")), "raw_bytes_size": row["raw_bytes_size"],
                     "content_sha256": row["content_sha256"], "text_sha256": result["text_sha256"],
                     "crawled_at": row["crawled_at"]}, ensure_ascii=False) + "\n")
+        snapshot.commit()
+        snapshot.close()
         with (staging / "corpus.bin").open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        manifest = {"version": 1, "extraction_version": EXTRACTION_VERSION,
+        manifest = {"version": 1, "extraction_version": extraction_version,
             "topic": "Биология, молекулярные науки и биомедицина" if is_biomed else "Исследование космоса: космические аппараты, миссии и астрономические открытия",
             "language": "en" if is_biomed else "ru", "stem_profile": "stem-en-v1" if is_biomed else "stem-ru-v1",
             "created_at": int(time.time()), "document_count": accepted_count, "sources": dict(source_counts),
             "snapshot_sha256": digest, "minimum_body_words": minimum_words,
-            "full_corpus": 30000 <= accepted_count <= 50000 and len(source_counts) >= 2 and minimum_words >= 2000,
+            "full_corpus": full_corpus,
             "rejections": dict(rejected), "raw_html_bytes": raw_bytes, "http_body_bytes": http_bytes,
             "text_bytes": text_bytes, "mean_raw_html_bytes": raw_bytes / accepted_count,
             "mean_text_bytes": text_bytes / accepted_count, "body_words": {"min": min(lengths),
                 "median": statistics.median(lengths), "max": max(lengths), "mean": statistics.mean(lengths)},
             "raw_database": "source.sqlite", "exclusions": "exclusions.json",
-            "raw_storage": "frozen_hardlink" if frozen else "sqlite_backup",
+            "raw_storage": "mongo_to_sqlite" if mongo_config else "frozen_hardlink" if frozen else "sqlite_backup",
             "restore": "Экспортировать source.sqlite тем же export.py с --min-words из manifest и --exclusions exclusions.json; сетевой доступ не нужен"}
+        if synthetic_count:
+            manifest["synthetic_document_count"] = synthetic_count
+            manifest["original_document_count"] = accepted_count - synthetic_count
         manifest["sha256"] = {}
         for name in ("corpus.bin", "documents.jsonl", "rejections.jsonl", "source.sqlite", "exclusions.json"):
             with (staging / name).open("rb") as stream:
@@ -154,7 +184,6 @@ def export(database, destination, minimum_words=2000, require_full=False, exclus
             marker = frozen.publish(manifest["sha256"]["source.sqlite"], digest)
             manifest["sha256"][marker.name] = hashlib.sha256(marker.read_bytes()).hexdigest()
         (staging / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        snapshot.close()
         staging.rename(destination)
         if frozen:
             frozen.close()
@@ -170,17 +199,23 @@ def export(database, destination, minimum_words=2000, require_full=False, exclus
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--db")
+    source.add_argument("--mongo-config", help="YAML робота с MongoDB")
     parser.add_argument("--out", required=True)
     parser.add_argument("--min-words", type=int, default=2000, help="2000 по умолчанию; меньший порог только для явно подписанных фикстур/пилота")
     parser.add_argument("--require-full", action="store_true")
     parser.add_argument("--exclusions", help="сохранённые ручные исключения; по умолчанию config/sources-exclusions.json")
     parser.add_argument("--freeze-raw", action="store_true", help="Остановленная БД навсегда становится неизменяемой; hardlink экономит вторую копию HTML")
+    parser.add_argument("--extraction-version", choices=(EXTRACTION_VERSION, LEGACY_EXTRACTION_VERSION), default=EXTRACTION_VERSION)
     args = parser.parse_args()
     try:
-        print(json.dumps(export(args.db, args.out, args.min_words, args.require_full, args.exclusions, args.freeze_raw), ensure_ascii=False, indent=2))
+        if args.mongo_config and args.freeze_raw:
+            parser.error("--freeze-raw поддерживает только SQLite")
+        print(json.dumps(export(args.db, args.out, args.min_words, args.require_full, args.exclusions, args.freeze_raw,
+                                args.extraction_version, mongo_config=args.mongo_config), ensure_ascii=False, indent=2))
         return 0
-    except (OSError, ValueError, sqlite3.Error, UnicodeError) as error:
+    except (OSError, ValueError, sqlite3.Error, PyMongoError, UnicodeError) as error:
         print("Ошибка экспорта: " + str(error), file=sys.stderr)
         return 2
 

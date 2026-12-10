@@ -2,19 +2,36 @@
 import hashlib
 import re
 from copy import deepcopy
+from xml.etree import ElementTree
 from bs4 import BeautifulSoup
 
-EXTRACTION_VERSION = "biomed-html-v5"
+EXTRACTION_VERSION = "biomed-html-v6"
+LEGACY_EXTRACTION_VERSION = "biomed-html-v5"
+SYNTHETIC_SOURCE = "synthetic-biomed"
 
 
 def word_count(text):
     return len(re.findall(r"[A-Za-zА-Яа-яЁё]+", text))
 
 
-def extract(raw_html, source):
+def extract(raw_html, source, extraction_version=EXTRACTION_VERSION):
+    if source == SYNTHETIC_SOURCE:
+        from biomed_extract import WORD_PATTERN
+
+        try:
+            article = ElementTree.fromstring(raw_html)
+        except ElementTree.ParseError:
+            return {"reason": "parse_failed"}
+        title = " ".join((article.findtext("h1") or "").split())
+        body = "\n".join(" ".join((paragraph.text or "").split()) for paragraph in article.findall("p"))
+        if article.tag != "article" or not title or not body.strip():
+            return {"reason": "empty_text"}
+        return {"title": title, "body": body, "text": title + "\n" + body,
+                "word_count": len(WORD_PATTERN.findall(body)), "language": "en",
+                "article_type": "synthetic", "text_sha256": hashlib.sha256(" ".join(body.split()).encode()).hexdigest()}
     if source in ("mdpi", "frontiers"):
         from biomed_extract import extract_biomed
-        return extract_biomed(raw_html, source)
+        return extract_biomed(raw_html, source, legacy=extraction_version == LEGACY_EXTRACTION_VERSION)
     if source in ("habr", "elementy"):
         from expanded_extract import extract_expanded
         return extract_expanded(raw_html, source)

@@ -1,4 +1,4 @@
-"""Семь комплектов исходников и отчётов без дублирования общего корпуса."""
+"""Семь комплектов исходников с общим отчётом и корпусом."""
 import argparse
 from datetime import datetime, timezone
 import hashlib
@@ -12,9 +12,8 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-from reports import completed_runs
+from reports import LABS, REPORT_PDF, completed_runs
 
-LABS = ("01", "02", "03", "04", "05", "07", "08")
 SNAPSHOT_FILES = {"corpus.bin", "documents.jsonl", "rejections.jsonl", "source.sqlite", "exclusions.json", "source.sqlite.frozen.json"}
 
 
@@ -25,6 +24,12 @@ def stream_sha256(stream):
         sha.update(block)
         size += len(block)
     return {"bytes": size, "sha256": sha.hexdigest()}
+
+
+def snapshot_kind(manifest):
+    if manifest.get("synthetic_document_count"):
+        return "mixed"
+    return "full" if manifest["full_corpus"] else "pilot"
 
 
 def checked_snapshot_files(snapshot):
@@ -56,6 +61,10 @@ def checked_snapshot_files(snapshot):
         raise ValueError("Недопустимые версия, document_count или full_corpus снимка")
     if not isinstance(source_counts, dict) or any(type(value) is not int or value <= 0 for value in source_counts.values()) or sum(source_counts.values()) != count:
         raise ValueError("Не согласованы числа документов по источникам")
+    synthetic = source_counts.get("synthetic-biomed", 0)
+    if synthetic and (full or manifest.get("synthetic_document_count") != synthetic or
+                      manifest.get("original_document_count") != count - synthetic):
+        raise ValueError("Не согласованы числа документов смешанного снимка")
     minimum = manifest.get("minimum_body_words", 0)
     if type(minimum) is not int or minimum < 0:
         raise ValueError("Недопустимый порог длины снимка")
@@ -101,8 +110,8 @@ def verify_snapshot_zip(archive, expected, snapshot_sha, manifest_sha):
         for key in ("full_corpus", "document_count", "sources", "extraction_version"):
             if saved.get(key) != source_manifest.get(key):
                 raise ValueError("Метаданные архива не совпадают с manifest снимка: " + key)
-        if type(saved.get("full_corpus")) is not bool or saved.get("kind") != ("full" if source_manifest["full_corpus"] else "pilot"):
-            raise ValueError("Неверная маркировка full/pilot архива")
+        if type(saved.get("full_corpus")) is not bool or saved.get("kind") != snapshot_kind(source_manifest):
+            raise ValueError("Неверная маркировка архива корпуса")
         names = check.namelist()
         if len(names) != len(set(names)) or set(names) != set(expected) | {package_name}:
             raise ValueError("Неожиданные/повторные файлы в архиве данных")
@@ -123,19 +132,26 @@ def package_snapshot(snapshot, destination, versions):
     destination = Path(destination)
     manifest, source_records, manifest_bytes = checked_snapshot_files(snapshot)
     sha = manifest["snapshot_sha256"]
-    kind = "full" if manifest["full_corpus"] else "pilot"
+    kind = snapshot_kind(manifest)
     archive = destination / f"corpus-{kind}-{sha}.zip"
     prefix = f"data/snapshots/{snapshot.name}/"
     expected = {prefix + name: record for name, record in source_records.items()}
     exclusions = "exclusions.json" in source_records
     exclusions_option = " --exclusions COPY/exclusions.json" if exclusions else ""
+    extraction = manifest.get("extraction_version")
+    version_option = f" --extraction-version {extraction}" if extraction in ("biomed-html-v5", "biomed-html-v6") else ""
     caveat = "" if exclusions else "В старом снимке exclusions.json отсутствует. Для точного повторного отбора требуется историческая версия конфигурации; современный список исключений не восстанавливает её автоматически.\n"
+    description = {
+        "full": "Это полный корпус по проверенным полям manifest; итоговая приёмка проверяется отдельно.",
+        "pilot": "Это пилотный снимок. Целевой объём полного корпуса — 30–50 тысяч пригодных статей.",
+        "mixed": "Снимок содержит оригинальные и сгенерированные документы. Их числа указаны в manifest.json.",
+    }[kind]
     readme = f"""# Общий комплект данных: {kind}
 
 Снимок: {snapshot.name}; corpus.bin SHA-256: {sha}.
 Версия формата: {manifest['version']}; извлечение: {manifest.get('extraction_version', 'не указано')}.
 Документов: {manifest['document_count']}; full_corpus={manifest['full_corpus']}.
-{'Это полный корпус по проверенным полям manifest; итоговая приёмка лабораторных проверяется отдельно.' if manifest['full_corpus'] else 'Это пилотный снимок. Целевой объём полного корпуса — 30–50 тысяч пригодных статей.'}
+{description}
 
 Распаковать этот ZIP один раз в корень общего проекта рядом с Makefile.
 Восстановится data/snapshots/{snapshot.name}/ с исходными именами файлов.
@@ -150,7 +166,7 @@ def package_snapshot(snapshot, destination, versions):
 Для повторного экспорта из сырых данных сначала сделать отдельную КОПИЮ исходной SQLite и exclusions вне готового снимка.
 Использовать ту же extraction_version из исходников и новый отсутствующий каталог назначения:
 
-    .venv/bin/python src/lab01_corpus/export.py --db COPY/source.sqlite --out data/snapshots/{snapshot.name}-restored --min-words {manifest.get('minimum_body_words', 0)}{exclusions_option}
+    .venv/bin/python src/lab01_corpus/export.py --db COPY/source.sqlite --out data/snapshots/{snapshot.name}-restored --min-words {manifest.get('minimum_body_words', 0)}{exclusions_option}{version_option}
 
 COPY — отдельный рабочий каталог, путь заменить на фактический. Готовый снимок не перезаписывается.
 Сверить corpus.bin нового экспорта с исходным snapshot_sha256; времена/manifest могут отличаться.
@@ -280,18 +296,22 @@ def main():
         raise SystemExit("Нет фактического журнала проверок")
     extra, skipped = artifacts()
     shared.update(extra)
-    # Все исходные отчёты нужны make reports после распаковки; PDF включаются только для своей ЛР.
+    # Все исходные разделы нужны make reports после распаковки.
     for lab in LABS:
         for name in ("report.md", "README-run.md"):
             shared.add(Path("reports") / ("lab" + lab) / name)
     # Все семь комплектов используют одну зафиксированную копию байтов файлов.
     # Это также исключает рассогласование digest/ZIP при параллельном редактировании.
-    pdf_files = {Path("reports") / ("lab" + lab) / "report.pdf" for lab in LABS}
-    captured = {path: path.read_bytes() for path in shared | pdf_files}
+    combined_report = report_manifest.get("combined_report", {}).get("files", {}).get(REPORT_PDF.as_posix())
+    if not combined_report or not REPORT_PDF.is_file() or digest(REPORT_PDF) != combined_report["sha256"]:
+        raise SystemExit("Общий PDF отсутствует или изменён после проверки. Повторите make reports")
+    report_reference = {"path": REPORT_PDF.as_posix(), "sha256": combined_report["sha256"]}
+    captured = {path: path.read_bytes() for path in shared}
     versions = {"python": sys.version, "os": platform.platform(), "compiler": version(["g++", "--version"]),
                 "packages": subprocess.run([sys.executable, "-m", "pip", "freeze"], text=True, capture_output=True, check=True).stdout.splitlines()}
     args.out.mkdir(parents=True, exist_ok=True)
-    result = {"created_utc": datetime.now(timezone.utc).isoformat(), "complete_acceptance": report_manifest.get("complete_acceptance", False), "packages": {}}
+    result = {"created_utc": datetime.now(timezone.utc).isoformat(), "complete_acceptance": report_manifest.get("complete_acceptance", False),
+              "shared_report": report_reference, "packages": {}}
     if args.snapshot is not None:
         try:
             result["snapshot_archive"] = package_snapshot(args.snapshot, args.out, versions)
@@ -309,6 +329,7 @@ def main():
 
 Локальные тесты работают без интернета после установки зависимостей. Компоненты системы и глобальный PATH не менять.
 Для отчётов требуется DejaVuSans/DejaVuSansMono в /usr/share/fonts/truetype/dejavu/.
+Единый PDF по всем работам передаётся отдельно. Путь и SHA-256 записаны в package-manifest.json.
 
 Общий корпус, сырые HTML/SQLite и бинарные индексы в эти семь архивов не входят.
 Они передаются один раз отдельным комплектом данных вместе с manifest/SHA-256.
@@ -320,12 +341,10 @@ def main():
 Сам архив не означает, что полный корпус и все критерии приёмки уже готовы.
 Пересборка reports/package не выполняет публикацию и не отправляет материалы преподавателю.
 """
+    files = sorted(shared)
     for lab in LABS:
-        pdf = Path("reports") / ("lab" + lab) / "report.pdf"
-        if hashlib.sha256(captured[pdf]).hexdigest() != report_manifest["reports"][lab]["sha256"]["report.pdf"]:
-            raise SystemExit(f"PDF изменён после проверки: {pdf}; повторите make reports")
-        files = sorted(shared | {pdf})
         manifest = {"lab": lab, "complete_acceptance": result["complete_acceptance"], "versions": versions,
+                    "shared_report": report_reference,
                     "shared_corpus_included": False, "excluded_large_artifacts": skipped,
                     "files": {str(path): {"bytes": len(captured[path]), "sha256": hashlib.sha256(captured[path]).hexdigest()} for path in files}}
         if "snapshot_archive" in result:

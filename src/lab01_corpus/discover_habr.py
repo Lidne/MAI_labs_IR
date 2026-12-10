@@ -51,8 +51,8 @@ def main():
             records.append(record)
             (out / "habr-discovery.json").write_text(json.dumps(records, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             print(json.dumps({key: value for key, value in record.items() if key != "article_urls"}, ensure_ascii=False), flush=True)
-    crawler.db.commit()
-    crawler.db.close()
+    crawler.session.close()
+    crawler.store.close()
 
 
 if __name__ == "__main__":

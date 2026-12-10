@@ -75,7 +75,23 @@ def visible_section(node):
     return text
 
 
-def extract_biomed(raw_html, source):
+def mdpi_sections(soup, legacy=False):
+    containers = soup.select("article #article-contents")
+    if not legacy and len(containers) == 1:
+        container = containers[0]
+        sections = []
+        for child in container.children:
+            if child.name == "section":
+                sections.append(child)
+            elif child.name == "div":
+                sections.extend(child.find_all("section", recursive=False))
+        if sections:
+            return sections
+    return [node for node in soup.select('article section[id^="sec"]')
+            if not any(parent.name == "section" and parent.get("id", "").startswith("sec") for parent in node.parents)]
+
+
+def extract_biomed(raw_html, source, *, legacy=False):
     soup = BeautifulSoup(raw_html, "html.parser")
     doi = normalize_doi(meta(soup, "citation_doi"))
     title = meta(soup, "citation_title")
@@ -106,8 +122,7 @@ def extract_biomed(raw_html, source):
     if source == "mdpi":
         if not doi.startswith("10.3390/ijms") or journal.lower() != "international journal of molecular sciences":
             return rejected("out_of_scope")
-        sections = [node for node in soup.select('article section[id^="sec"]')
-                    if not any(parent.name == "section" and parent.get("id", "").startswith("sec") for parent in node.parents)]
+        sections = mdpi_sections(soup, legacy)
         if not sections:
             return rejected("parse_failed")
         for section in sections:

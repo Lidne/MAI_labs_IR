@@ -8,8 +8,36 @@ import sqlite3
 import statistics
 import time
 import math
+from contextlib import closing, contextmanager
+import sys
 
 from biomed_extract import extract_biomed
+
+
+@contextmanager
+def source_records(path, config_path, source):
+    if config_path:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lab02_crawler"))
+        from main import load_config
+        from mongo_storage import MongoStore
+
+        config = load_config(Path(config_path))
+        if config["db"]["driver"] != "mongo":
+            raise ValueError("для --mongo-config нужен MongoDB-конфиг")
+        with closing(MongoStore(config["mongo_database"])) as store:
+            query = {"source": source}
+            with store.db.documents.find(query).sort("_id") as rows:
+                failed = {"source": source, "status": {"$in": ["failed", "blocked"]}}
+                errors = list(store.db.frontier.find(failed, {"_id": 0, "url": 1, "status": 1, "attempts": 1, "last_error": 1}))
+                groups = store.db.frontier.aggregate([{"$match": query}, {"$group": {"_id": "$status", "count": {"$sum": 1}}}])
+                yield rows, {row["_id"]: row["count"] for row in groups}, errors
+    else:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as database:
+            database.row_factory = sqlite3.Row
+            database.execute("BEGIN")
+            frontier = dict(database.execute("SELECT status,count(*) FROM frontier GROUP BY status"))
+            errors = [dict(row) for row in database.execute("SELECT url,status,attempts,last_error FROM frontier WHERE status IN ('failed','blocked')")]
+            yield database.execute("SELECT * FROM documents ORDER BY url"), frontier, errors
 
 
 def p90(values):
@@ -18,23 +46,23 @@ def p90(values):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", default="artifacts/corpus/biomed-pilot")
+    parser.add_argument("--out")
+    parser.add_argument("--mongo-config")
     args = parser.parse_args()
-    out = Path(args.out)
+    out = Path(args.out or ("artifacts/corpus/biomed-mongo-audit" if args.mongo_config else "artifacts/corpus/biomed-pilot"))
+    out.mkdir(parents=True, exist_ok=True)
     summary = {"created_at": time.time(), "full_corpus": False, "sources": {}, "free_disk_bytes": shutil.disk_usage(out).free}
     documents = []
     global_dois, global_hashes = set(), set()
     for source in ("mdpi", "frontiers"):
         path = out / (source + ".sqlite")
-        if not path.exists():
+        if not args.mongo_config and not path.exists():
             continue
         counts, accepted_lengths, raw_sizes, accepted_raw_sizes = [], [], [], []
         reasons, types, journals, years = Counter(), Counter(), Counter(), Counter()
         text_bytes = accepted = downloaded = http_bytes = accepted_text_bytes = doi_duplicates = body_duplicates = 0
-        with sqlite3.connect("file:" + str(path.resolve()) + "?mode=ro", uri=True) as database:
-            database.row_factory = sqlite3.Row
-            database.execute("BEGIN")
-            for row in database.execute("SELECT * FROM documents ORDER BY url"):
+        with source_records(path, args.mongo_config, source) as (rows, frontier, errors):
+            for row in rows:
                 downloaded += 1
                 result = extract_biomed(row["raw_html"], source)
                 reason = result.get("reason")
@@ -74,8 +102,6 @@ def main():
                     "reason": reason, "sections": result.get("body_sections"), "topic_evidence": result.get("topic_evidence"),
                     "body_start": result.get("body", "")[:900], "body_end": result.get("body", "")[-900:],
                     "text_sha256": result.get("text_sha256")})
-            frontier = dict(database.execute("SELECT status,count(*) FROM frontier GROUP BY status"))
-            errors = [dict(row) for row in database.execute("SELECT url,status,attempts,last_error FROM frontier WHERE status IN ('failed','blocked')")]
         summary["sources"][source] = {"downloaded": downloaded, "extracted": len(counts), "accepted_unique": accepted,
             "body_word_definition": "ASCII letter sequences with internal hyphen/apostrophe: \\b[A-Za-z]+(?:[-'][A-Za-z]+)*\\b",
             "word_count_min": min(counts) if counts else None, "word_count_median": statistics.median(counts) if counts else None,

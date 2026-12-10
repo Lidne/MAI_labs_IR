@@ -14,13 +14,13 @@ make test
 # .venv/bin/python src/lab02_crawler/main.py config/crawler-biomed-pilot-mdpi.yaml
 ```
 
-Сбор с остановкой на 31 000 пригодных статьях запускает `make collect-biomed`. Повтор команды продолжает существующую очередь. Источники, полученные страницы, решения отбора и состояние повторов хранятся в SQLite. Критерии отбора и дисковый расчёт описаны в `docs/specs/biomed-state.md`.
+Сбор с остановкой на 31 000 пригодных статьях запускает `make collect-biomed`. Для текущего рабочего сбора используется MongoDB. Порядок переноса прежней SQLite, продолжения и проверки прогресса описан в корневом README.md. Приведённые выше пилотные конфигурации воспроизводят прежние SQLite-сценарии.
 
 Если списки URL отсутствуют, подготовить их чтением Sitemap:
 
 ```sh
-.venv/bin/python src/lab01_corpus/biomed_discover.py --source mdpi --stage discover --max-sitemap-mib 32 --out artifacts/corpus/biomed-pilot
-.venv/bin/python src/lab01_corpus/biomed_discover.py --source frontiers --stage discover --max-sitemap-mib 32 --out artifacts/corpus/biomed-pilot
+.venv/bin/python src/lab01_corpus/biomed_discover.py --source mdpi --stage discover --max-sitemap-mib 32 --mongo-db ir_discover_mdpi --out artifacts/corpus/biomed-pilot
+.venv/bin/python src/lab01_corpus/biomed_discover.py --source frontiers --stage discover --max-sitemap-mib 32 --mongo-db ir_discover_frontiers --out artifacts/corpus/biomed-pilot
 ```
 
 Управляемая остановка: `.venv/bin/python src/lab02_crawler/manage.py stop config/crawler-biomed-pilot-mdpi.yaml`. Для продолжения проверить status и запустить start с тем же YAML; Frontiers управляется своим конфигом аналогично. Прямой foreground CLI останавливается Ctrl+C/SIGINT. Frontier и HTML сохраняются в SQLite; незавершённые задания восстанавливаются. PID/run ID/лог берутся из status и .run.json. При 403/challenge источник останавливается без смены идентичности или обхода ограничений.

@@ -50,36 +50,50 @@ make pipeline SNAPSHOT=build/fixture
 ## Отчёты и архивы
 
 ```sh
-make reports
+make reports SNAPSHOT=data/snapshots/biomed-tested
 make package
 make package SNAPSHOT=data/snapshots/S1
 ```
 
-Отчёты лежат в `reports/labXX/`, архивы и manifest SHA-256 — в `artifacts/packages/`. Текущий комплект построен на пилоте MDPI + Frontiers из 201 статьи. Данные, проверка восстановления и дисковый расчёт описаны в [аудите пилота](docs/specs/biomed-state.md).
+Единый отчёт по ЛР 01, 02, 03, 04, 05, 07 и 08 находится в `reports/Отчет по лабораторным курса инф. поиск.pdf`. Рядом лежит сводный Markdown. Разделы для пересборки и инструкции хранятся в `reports/labXX/`, архивы исходников — в `artifacts/packages/`. PDF передаётся один раз отдельно от архивов. Текущий отчёт построен на пилоте MDPI + Frontiers из 201 статьи. Данные, проверка восстановления и дисковый расчёт описаны в [аудите пилота](docs/specs/biomed-state.md).
 
-## Сбор 31 000 HTML-статей
+## Локальная MongoDB и сбор 31 000 HTML-статей
 
-Запускать из корня проекта в том же дистрибутиве Linux/WSL, в котором создана `.venv`. Текущая `.venv` создана в Ubuntu с Python 3.12. Если терминал открыт в Arch WSL, перейдите в Ubuntu явной командой `wsl.exe -d Ubuntu --cd /mnt/c/Users/george/Projects/MaiLabs/MAI_labs_IR`. Даже на общем диске символическая ссылка `.venv/bin/python` разрешается в системный Python текущего дистрибутива.
+Из корня проекта в PowerShell запустите MongoDB через Docker Desktop. Compose публикует порт только на `127.0.0.1` и хранит данные в именованном томе `mongo-data`. Одноузловый replica set нужен для транзакций между очередью, документами и решениями. `docker compose down` сохраняет том. Ключ `-v` удаляет том с данными.
 
-`make prepare-biomed` формирует SQLite-очередь без HTTP-запросов. Команда ниже также запускает сетевой сбор.
+```powershell
+docker compose up -d --wait
+```
+
+Следующие команды выполняются в Ubuntu WSL, где создана общая `.venv`. Из другой WSL-среды можно перейти командой `wsl.exe -d Ubuntu --cd /mnt/c/Users/george/Projects/MaiLabs/MAI_labs_IR`.
+
+Перед окончательным переносом остановите сборщик SQLite через Ctrl+C в его терминале, чтобы перенести и последние записи. Импорт читает SQLite согласованно, сохраняет исходные HTML, очередь, ссылки после перенаправлений и журнал событий, заново рассчитывает отбор и пишет очищенный текст и метаданные в `collection_decisions.extracted`. Основной HTML лежит в `documents.raw_html`. Импорт принимает пустую целевую базу. После прерванного импорта можно указать другое пустое имя базы в копии YAML, сохранив предыдущие данные для диагностики.
+
+```bash
+.venv/bin/python -m pip install -r requirements-lock.txt
+make migrate-biomed
+make status-biomed
+```
+
+После `status: ready` продолжите сбор. `make prepare-biomed` отдельно готовит очередь в MongoDB без HTTP. Если очередь уже импортирована, для её продолжения достаточно вызвать сборщик напрямую.
 
 ```bash
 mkdir -p artifacts/corpus
 set -o pipefail
-make collect-biomed 2>&1 | tee -a artifacts/corpus/biomed-collection.log
+.venv/bin/python src/lab01_corpus/biomed_collect.py --config config/crawler-biomed-mongo.yaml 2>&1 | tee -a artifacts/corpus/biomed-collection.log
 ```
 
-Очередь формируется из сохранённых списков Sitemap в `artifacts/corpus/biomed-pilot/`. Если они отсутствуют, их можно подготовить командами из [инструкции ЛР02](reports/lab02/README-run.md). Сборщик возобновляется той же командой. Успешный итог `status: complete` означает ровно 31 000 уникальных пригодных статей, в том числе статьи обоих издателей. Досрочные остановки по диску, исчерпанию очереди или сигналу оставляют SQLite для продолжения.
+С чистой базой `make collect-biomed` формирует очередь из списков Sitemap и запускает сбор. Успешный итог `status: complete` означает ровно 31 000 уникальных пригодных статей от двух издателей. Для прогресса во втором терминале используйте `make status-biomed`. Перезапуск возобновляет очередь MongoDB. Для собственной локальной настройки адреса доступна переменная `MONGO_URI`; имя базы задаётся в `config/crawler-biomed-mongo.yaml`.
 
 После успешного сбора создайте снимок и результаты:
 
 ```sh
-.venv/bin/python src/lab01_corpus/export.py --db data/raw/biomed.sqlite --exclusions data/raw/biomed.sqlite.export-exclusions.json --out data/snapshots/biomed-full --require-full --freeze-raw
+.venv/bin/python src/lab01_corpus/export.py --mongo-config config/crawler-biomed-mongo.yaml --exclusions data/raw/ir_biomed.mongo.export-exclusions.json --out data/snapshots/biomed-full --require-full
 make pipeline SNAPSHOT=data/snapshots/biomed-full
 make reports SNAPSHOT=data/snapshots/biomed-full
 make package SNAPSHOT=data/snapshots/biomed-full
 ```
 
-`--freeze-raw` требует, чтобы SQLite и снимок находились на одном томе с поддержкой hardlink. Файл исключений рядом с SQLite сохраняет решения о дублях, принятые в ходе сбора. Для восстановления, которое распаковывает вторую сырую БД, учтите отдельный дисковый бюджет.
+Экспорт из MongoDB выполняется при остановленном писателе. В каталоге снимка появится переносимый `source.sqlite`, поэтому для последующей индексации и восстановления не нужен запущенный сервер. Файл исключений из результата сборщика сохраняет решения о дублях. Заложите место под копию сырых HTML в снимке и под архив. Для старых снимков с `extraction_version=biomed-html-v5` при повторном экспорте из SQLite укажите `--extraction-version biomed-html-v5`.
 
 Опция `SNAPSHOT` у упаковки добавляет один общий архив данных с manifest, сырым SQLite и точной политикой исключений. Эти данные не копируются в семь кодовых ZIP. Готовый архив данных проверяется и переиспользуется без перезаписи; в имени и manifest различаются пилот и полный корпус. Для текущего проверенного пилота можно передать `SNAPSHOT=data/snapshots/pilot-stratified`.

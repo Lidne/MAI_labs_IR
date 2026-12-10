@@ -10,10 +10,11 @@ from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
 
 import yaml
+from pymongo.errors import PyMongoError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lab02_crawler"))
 from main import Crawler, CrawlError, load_config
-from storage import connect
+from storage import open_store
 
 NAMESPACE = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
 FRONTIERS_FAMILIES = ("fimmu", "fmicb", "fcell", "fphys", "fnins", "fmed", "fonc", "fgene", "fcimb", "fnut")
@@ -54,6 +55,7 @@ def main():
     parser.add_argument("--stage", choices=("probe", "discover"), default="probe")
     parser.add_argument("--out", default="artifacts/corpus/biomed-pilot")
     parser.add_argument("--max-sitemap-mib", type=int, default=8, help="предел только XML-карт; HTML остаётся8MiB")
+    parser.add_argument("--mongo-db", help="отдельная база MongoDB для событий обнаружения")
     args = parser.parse_args()
     if not 1 <= args.max_sitemap_mib <= 64:
         parser.error("max-sitemap-mib должен быть в пределах1–64MiB")
@@ -61,11 +63,14 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     source = source_config(args.source, out)
     config_path = out / (args.source + "-discovery.yaml")
-    config_path.write_text(yaml.safe_dump({"db": {"driver": "sqlite", "path": str(out / (args.source + "-discovery.sqlite"))},
+    storage = ({"driver": "mongo", "database": args.mongo_db} if args.mongo_db else
+               {"driver": "sqlite", "path": str(out / (args.source + "-discovery.sqlite"))})
+    config_path.write_text(yaml.safe_dump({"db": storage,
         "logic": {"mode": "crawl", "delay_seconds": 2.5, "request_timeout_seconds": 45, "max_attempts": 1,
                   "max_response_bytes": args.max_sitemap_mib * 1048576 if args.stage == "discover" else 8388608,
                   "user_agent": "MAI-IR-StudentCrawler/1.0"}, "sources": [source]}), encoding="utf-8")
-    crawler = Crawler(load_config(config_path), connect(out / (args.source + "-discovery.sqlite")))
+    config = load_config(config_path)
+    crawler = Crawler(config, open_store(config))
     ledger_path = out / (args.source + "-discovery.json")
     records = json.loads(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else []
     previous = {record["url"]: record for record in records}
@@ -137,13 +142,13 @@ def main():
         print("Обнаружение остановлено: " + str(error), file=sys.stderr)
         return 2
     finally:
-        crawler.db.commit()
-        crawler.db.close()
+        crawler.session.close()
+        crawler.store.close()
 
 
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (ValueError, OSError) as error:
+    except (ValueError, OSError, PyMongoError) as error:
         print("Ошибка обнаружения: " + str(error), file=sys.stderr)
         sys.exit(2)

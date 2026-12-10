@@ -18,8 +18,9 @@ import requests
 import yaml
 from bs4 import BeautifulSoup
 from protego import Protego
+from pymongo.errors import PyMongoError
 
-from storage import connect
+from storage import DOCUMENT_FIELDS, SQLiteStore, open_store
 
 
 def normalize_url(value, base=None, tracking=()):
@@ -54,10 +55,19 @@ def load_config(path):
     if not isinstance(config, dict) or not all(key in config for key in ("db", "logic", "sources")):
         raise ValueError("нужны секции db, logic, sources")
     db, logic, sources = config["db"], config["logic"], config["sources"]
-    if not isinstance(db, dict) or db.get("driver") != "sqlite" or not isinstance(db.get("path"), str):
-        raise ValueError("db: нужны driver sqlite и path")
+    if not isinstance(db, dict) or db.get("driver") not in ("sqlite", "mongo"):
+        raise ValueError("db.driver: sqlite или mongo")
+    if db["driver"] == "sqlite" and not isinstance(db.get("path"), str):
+        raise ValueError("db.path обязателен для SQLite")
+    if db["driver"] == "mongo":
+        name = db.get("database")
+        if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,47}", name) or name in ("admin", "local", "config"):
+            raise ValueError("некорректное имя db.database")
+        config["mongo_database"] = name
     if not isinstance(logic, dict) or logic.get("mode", "crawl") not in ("crawl", "recheck"):
         raise ValueError("logic.mode: crawl или recheck")
+    if "eligible_target" in logic and (type(logic["eligible_target"]) is not int or logic["eligible_target"] < 2):
+        raise ValueError("logic.eligible_target должен быть целым числом от 2")
     defaults = {"delay_seconds": 2.0, "recheck_after_seconds": 604800, "max_documents": 35000,
                 "max_frontier_urls": 300000, "request_timeout_seconds": 30, "max_attempts": 3,
                 "max_response_bytes": 8388608, "max_redirects": 5, "max_requests": 0, "min_free_disk_bytes": 0}
@@ -108,7 +118,8 @@ def load_config(path):
             raise ValueError("неверная кодировка или шаблон источника: " + str(error)) from error
         for seed in source["seeds"]:
             normalize_url(seed)
-    config["database_path"] = (path.parent / db["path"]).resolve()
+    config["database_path"] = ((path.parent / db["path"]).resolve() if db["driver"] == "sqlite" else
+                               Path(__file__).resolve().parents[2] / "data/raw" / (config["mongo_database"] + ".mongo"))
     return config
 
 
@@ -123,7 +134,8 @@ class Crawler:
     keep_saved_documents = False
 
     def __init__(self, config, db):
-        self.config, self.db = config, db
+        self.config = config
+        self.store = SQLiteStore(db) if isinstance(db, sqlite3.Connection) else db
         self.logic = config["logic"]
         self.sources = {source["id"]: source for source in config["sources"]}
         self.session = requests.Session()
@@ -132,11 +144,11 @@ class Crawler:
         self.stopping = False
         self.requests = 0
         self.source_cursor = 0
-        self.frontier_count = self.db.execute("SELECT count(*) FROM frontier").fetchone()[0]
+        self.frontier_count = self.store.count("frontier")
 
     def event(self, url, event, detail=""):
         now = time.time()
-        self.db.execute("INSERT INTO events(timestamp,url,event,detail) VALUES(?,?,?,?)", (now, url, event, detail))
+        self.store.event(dict(timestamp=now, url=url, event=event, detail=detail))
         print(json.dumps({"timestamp": now, "url": url, "event": event, "detail": detail}, ensure_ascii=False), flush=True)
 
     def allowed(self, url, source):
@@ -191,6 +203,8 @@ class Crawler:
         minimum = self.logic["min_free_disk_bytes"]
         if minimum:
             available = shutil.disk_usage(self.config["database_path"].parent).free
+            if self.config["db"]["driver"] == "mongo":
+                self.store.check_disk(minimum)
             if available < minimum:
                 raise OSError(f"Остановка по диску: свободно {available} байт, требуется минимум {minimum}; очередь сохранена")
 
@@ -210,8 +224,8 @@ class Crawler:
             delay = max(self.logic["delay_seconds"], parser.crawl_delay(self.logic["user_agent"]) or 0)
             self.robots[origin] = (parser, delay)
             self.next_allowed[origin] = max(self.next_allowed.get(origin, 0), time.monotonic() + delay)
-            self.event(url, "robots", json.dumps({"status": status, "delay": delay, "body": body.decode("utf-8", "replace")}))
-            self.db.commit()
+            with self.store.transaction():
+                self.event(url, "robots", json.dumps({"status": status, "delay": delay, "body": body.decode("utf-8", "replace")}))
         return self.robots[origin]
 
     def fetch(self, url, source, validators):
@@ -252,20 +266,18 @@ class Crawler:
             return
         if self.frontier_count >= self.logic["max_frontier_urls"]:
             return
-        inserted = self.db.execute("INSERT OR IGNORE INTO frontier(url,source,status,discovered_at) VALUES(?,?,'queued',?)",
-                                   (normalized, source["id"], int(time.time())))
-        self.frontier_count += inserted.rowcount
+        self.frontier_count += self.store.enqueue(normalized, source["id"], "queued", int(time.time()))
 
     def document_saved(self, url, source, raw_html):
         """Hook called within the transaction that writes a new HTML version."""
 
     def document_limit_reached(self):
         return (self.logic.get("mode", "crawl") == "crawl" and
-                self.db.execute("SELECT count(*) FROM documents").fetchone()[0] >= self.logic["max_documents"])
+                self.store.count("documents") >= self.logic["max_documents"])
 
     def process(self, row):
         url, source = row["url"], self.sources[row["source"]]
-        old = self.db.execute("SELECT * FROM documents WHERE url=?", (url,)).fetchone()
+        old = self.store.document(url)
         validators = {}
         if old:
             if old["etag"]:
@@ -277,9 +289,9 @@ class Crawler:
         if status == 304:
             if old is None:
                 raise CrawlError("unexpected_304")
-            with self.db:
-                self.db.execute("UPDATE documents SET checked_at=?,http_status=304 WHERE url=?", (now, url))
-                self.db.execute("UPDATE frontier SET status='done',last_error=NULL WHERE url=?", (url,))
+            with self.store.transaction():
+                self.store.patch_document(url, checked_at=now, http_status=304)
+                self.store.patch_frontier(url, status="done", last_error=None)
                 self.event(url, "unchanged_304")
             return
         content_type = headers.get("Content-Type", "").lower()
@@ -317,40 +329,35 @@ class Crawler:
         digest = hashlib.sha256(raw_html.encode("utf-8")).hexdigest()
         pattern = source.get("document_pattern")
         save_document = not is_xml and (not pattern or re.search(pattern, urlsplit(final).path))
-        with self.db:
+        with self.store.transaction():
             if save_document:
-                previous = self.db.execute("SELECT * FROM documents WHERE url=?", (final,)).fetchone()
+                previous = self.store.document(final)
                 if previous and previous["content_sha256"] == digest:
-                    self.db.execute("UPDATE documents SET checked_at=?,http_status=200,etag=?,last_modified=? WHERE url=?",
-                                    (now, headers.get("ETag"), headers.get("Last-Modified"), final))
+                    self.store.patch_document(final, checked_at=now, http_status=200, etag=headers.get("ETag"),
+                                              last_modified=headers.get("Last-Modified"))
                     self.event(final, "unchanged_200")
                 elif previous and self.keep_saved_documents:
                     self.event(final, "kept_saved_version")
                 else:
-                    self.db.execute("""INSERT INTO documents VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(url) DO UPDATE SET
-                        raw_html=excluded.raw_html,source=excluded.source,crawled_at=excluded.crawled_at,
-                        checked_at=excluded.checked_at,etag=excluded.etag,last_modified=excluded.last_modified,
-                        content_sha256=excluded.content_sha256,http_status=excluded.http_status,
-                        raw_bytes_size=excluded.raw_bytes_size,encoding=excluded.encoding""",
-                                    (final, raw_html, source["id"], now, now, headers.get("ETag"), headers.get("Last-Modified"), digest, 200, len(body), encoding))
+                    self.store.replace_document(dict(zip(DOCUMENT_FIELDS,
+                        (final, raw_html, source["id"], now, now, headers.get("ETag"),
+                         headers.get("Last-Modified"), digest, 200, len(body), encoding))))
                     self.event(final, "changed" if previous else "saved", str(len(body)))
                     self.document_saved(final, source["id"], raw_html)
             for link in links:
                 if link:
                     self.enqueue(urljoin(final, link), source)
             if final != url:
-                self.db.execute("INSERT OR REPLACE INTO aliases VALUES(?,?)", (url, final))
-                self.db.execute("INSERT OR IGNORE INTO frontier(url,source,status,discovered_at) VALUES(?,?,'done',?)",
-                                (final, source["id"], now))
-            self.db.execute("UPDATE frontier SET status='done',last_error=NULL WHERE url=?", (url,))
+                self.store.alias(url, final)
+                self.store.enqueue(final, source["id"], "done", now)
+            self.store.patch_frontier(url, status="done", last_error=None)
 
     def run(self):
-        with self.db:
-            self.db.execute("UPDATE frontier SET status='queued',attempts=max(attempts-1,0),next_attempt_at=0 WHERE status='in_progress'")
+        with self.store.transaction():
+            self.store.recover()
             if self.logic.get("mode", "crawl") == "recheck":
                 threshold = int(time.time() - self.logic["recheck_after_seconds"])
-                self.db.execute("""UPDATE frontier SET status='queued',attempts=0,next_attempt_at=0
-                    WHERE url IN (SELECT url FROM documents WHERE checked_at<=?)""", (threshold,))
+                self.store.recheck(threshold)
             else:
                 for source in self.sources.values():
                     for seed in source["seeds"]:
@@ -365,41 +372,37 @@ class Crawler:
             source_ids = list(self.sources)
             for step in range(len(source_ids)):
                 index = (self.source_cursor + step) % len(source_ids)
-                candidate = self.db.execute("SELECT * FROM frontier WHERE status='queued' AND source=? AND next_attempt_at<=? ORDER BY next_attempt_at,discovered_at,url LIMIT 1",
-                                            (source_ids[index], time.time())).fetchone()
+                candidate = self.store.next(source_ids[index], time.time())
                 if candidate is not None:
                     row = candidate
                     self.source_cursor = (index + 1) % len(source_ids)
                     break
             if row is None:
-                next_row = self.db.execute("SELECT min(next_attempt_at) FROM frontier WHERE status='queued'").fetchone()[0]
+                next_row = self.store.next_time()
                 if next_row is None:
                     break
                 time.sleep(min(max(next_row - time.time(), 0), 0.2))
                 continue
             self.check_disk()
-            with self.db:
-                self.db.execute("UPDATE frontier SET status='in_progress',attempts=attempts+1 WHERE url=?", (row["url"],))
+            with self.store.transaction():
+                self.store.patch_frontier(row["url"], status="in_progress", attempts=row["attempts"] + 1)
                 self.event(row["url"], "in_progress")
             try:
                 self.process(row)
             except OSError:
-                with self.db:
-                    self.db.execute("UPDATE frontier SET status='queued',attempts=?,next_attempt_at=0 WHERE url=?",
-                                    (row["attempts"], row["url"]))
+                with self.store.transaction():
+                    self.store.patch_frontier(row["url"], status="queued", attempts=row["attempts"], next_attempt_at=0)
                 raise
             except CrawlError as error:
                 retry = self.stopping or error.retry and row["attempts"] + 1 < self.logic["max_attempts"]
                 state = "queued" if retry else "blocked" if error.blocked else "failed"
                 delay = max(error.delay, min(300, 2 ** (row["attempts"] + 1)))
-                with self.db:
-                    self.db.execute("UPDATE frontier SET status=?,next_attempt_at=?,last_error=? WHERE url=?",
-                                    (state, time.time() + delay, str(error), row["url"]))
+                with self.store.transaction():
+                    self.store.patch_frontier(row["url"], status=state, next_attempt_at=time.time() + delay, last_error=str(error))
                     if self.stopping:
-                        self.db.execute("UPDATE frontier SET attempts=?,next_attempt_at=0 WHERE url=?", (row["attempts"], row["url"]))
+                        self.store.patch_frontier(row["url"], attempts=row["attempts"], next_attempt_at=0)
                     if error.pause_source:
-                        self.db.execute("UPDATE frontier SET status='blocked',last_error=? WHERE source=? AND status='queued'",
-                                        ("source_paused: " + str(error), row["source"]))
+                        self.store.pause_source(row["source"], "source_paused: " + str(error))
                         self.event(row["url"], "source_paused", str(error))
                     self.event(row["url"], state, str(error))
         self.session.close()
@@ -411,6 +414,8 @@ def main():
         return 2
     try:
         config = load_config(Path(sys.argv[1]).resolve())
+        if config["logic"].get("eligible_target"):
+            raise ValueError("для logic.eligible_target запустите biomed_collect.py или manage.py")
         path = config["database_path"]
         path.parent.mkdir(parents=True, exist_ok=True)
         with Path(str(path) + ".lock").open("a+") as lock:
@@ -427,8 +432,9 @@ def main():
             import os
             lock.write(str(os.getpid()) + "\n")
             lock.flush()
-            db = connect(path)
+            db = open_store(config)
             try:
+                db.initialize()
                 crawler = Crawler(config, db)
                 def stop(signum, frame):
                     crawler.stopping = True
@@ -438,7 +444,7 @@ def main():
             finally:
                 db.close()
         return 0
-    except (ValueError, OSError, sqlite3.Error, yaml.YAMLError, UnicodeError) as error:
+    except (ValueError, OSError, sqlite3.Error, PyMongoError, yaml.YAMLError, UnicodeError) as error:
         print("Ошибка робота: " + str(error), file=sys.stderr)
         return 2
 

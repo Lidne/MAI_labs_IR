@@ -59,7 +59,7 @@ SHA-256 corpus.bin: `808930b135c75421e76778369697cfc89f8a95e77821f0cfdf8b871433a
 | Журнал | Последний явный итог | Сценарные группы |
 |---|---|---|
 | biomed-pilot.log | PASS | N/A |
-| release.log | PASS | 7, 5, 5, 4, 6, 11, 4, 9, 3, 1, 1 |
+| release.log | PASS | 7, 5, 5, 4, 6, 11, 4, 10, 3, 1, 1 |
 | sanitize.log | PASS | 7, 5, 5, 4, 6 |
 
 

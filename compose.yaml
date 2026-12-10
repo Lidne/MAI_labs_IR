@@ -1,0 +1,16 @@
+services:
+  mongo:
+    image: mongo:8.0
+    command: ["mongod", "--replSet", "ir", "--bind_ip_all"]
+    ports:
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "try { rs.status() } catch (e) { if (e.code !== 94) throw e; rs.initiate({_id:'ir',members:[{_id:0,host:'mongo:27017'}]}) }; quit(db.hello().isWritablePrimary ? 0 : 1)"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  mongo-data:

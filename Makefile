@@ -1,5 +1,5 @@
 PYTHON ?= .venv/bin/python
-BIOMED_CONFIG ?= config/crawler-biomed.yaml
+BIOMED_CONFIG ?= config/crawler-biomed-mongo.yaml
 BIOMED_CANDIDATES ?= artifacts/corpus/biomed-pilot
 CXX ?= g++
 CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -Werror
@@ -13,7 +13,7 @@ READER = src/lab07_index/reader.cpp
 HEADERS = $(wildcard src/common/*.h src/lab03_tokenization/*.h src/lab07_index/*.h src/lab08_search/*.h)
 PROGRAMS = ir_tokenize ir_stem ir_freq ir_index ir_inspect ir_search
 
-.PHONY: all profiles fixtures test test-core test-sanitize pipeline benchmark reports package prepare-biomed collect-biomed clean
+.PHONY: all profiles fixtures test test-core test-sanitize pipeline benchmark reports package migrate-biomed prepare-biomed collect-biomed status-biomed clean
 all: $(addprefix $(BIN)/,$(PROGRAMS))
 
 build/profiles_generated.h: config/base-v1.json config/stem-ru-v1.json config/stem-en-v1.json tools/generate_profiles.py
@@ -67,8 +67,11 @@ reports:
 package:
 	$(PYTHON) src/common/package.py $(if $(strip $(SNAPSHOT)),--snapshot "$(SNAPSHOT)",)
 
+migrate-biomed:
+	$(PYTHON) src/lab01_corpus/biomed_migrate_mongo.py --config "$(BIOMED_CONFIG)"
+
 prepare-biomed:
-	@"$(PYTHON)" -c "import requests, yaml, bs4, protego" 2>/dev/null || { \
+	@"$(PYTHON)" -c "import requests, yaml, bs4, protego, pymongo" 2>/dev/null || { \
 		echo "Зависимости робота недоступны для $(PYTHON). Запустите make в том дистрибутиве WSL, где создана .venv (для текущего окружения — Ubuntu), или установите requirements.txt в своё окружение." >&2; \
 		exit 1; \
 	}
@@ -76,6 +79,9 @@ prepare-biomed:
 
 collect-biomed: prepare-biomed
 	$(PYTHON) src/lab01_corpus/biomed_collect.py --config "$(BIOMED_CONFIG)"
+
+status-biomed:
+	$(PYTHON) src/lab02_crawler/manage.py status "$(BIOMED_CONFIG)"
 
 clean:
 	$(PYTHON) -c 'import shutil; shutil.rmtree("build", ignore_errors=True); shutil.rmtree("bin", ignore_errors=True)'
