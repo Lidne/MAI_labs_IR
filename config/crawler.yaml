@@ -1,0 +1,38 @@
+db:
+  driver: sqlite
+  path: ../data/crawl.sqlite
+logic:
+  mode: crawl
+  delay_seconds: 2.0
+  recheck_after_seconds: 604800
+  max_documents: 35000
+  max_frontier_urls: 300000
+  request_timeout_seconds: 30
+  max_attempts: 3
+  max_response_bytes: 8388608
+  max_redirects: 5
+  user_agent: MAI-IR-StudentCrawler/1.0
+sources:
+  - id: novosti_kosmonavtiki
+    seeds: [https://novosti-kosmonavtiki.ru/wp-sitemap.xml]
+    allowed_hosts: [novosti-kosmonavtiki.ru]
+    allowed_path_prefixes: [/wp-sitemap, /news/, /articles/]
+    sitemap_pattern: wp-sitemap-posts-post-
+    document_pattern: '^/(news|articles)/[0-9]+/?$'
+    encoding: utf-8
+    follow_links: false
+  - id: astronet
+    seeds: [https://www.astronet.ru/db/articles/, https://www.astronet.ru/db/news/]
+    allowed_hosts: [www.astronet.ru, astronet.ru]
+    allowed_path_prefixes: [/db/articles/, /db/news/, /db/msg/]
+    document_pattern: '^/db/msg/[0-9]+/?$'
+    encoding: windows-1251
+  - id: in_space
+    seeds: [https://in-space.ru/sitemap_index.xml]
+    allowed_hosts: [in-space.ru]
+    allowed_path_prefixes: [/]
+    crawl_path_patterns: ['/', '/sitemap_index.xml', '/sitemap/news.xml', '/[^/.]+/']
+    sitemap_pattern: '/sitemap/news.xml$'
+    document_pattern: '^/[^/.]+/$'
+    encoding: utf-8
+    follow_links: false

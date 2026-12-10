@@ -1,0 +1,22 @@
+db:
+  driver: sqlite
+  path: ../artifacts/corpus/expanded-pilot/elementy.sqlite
+logic:
+  mode: crawl
+  delay_seconds: 60
+  request_timeout_seconds: 30
+  max_documents: 3
+  max_requests: 6
+  max_attempts: 1
+  user_agent: MAI-IR-StudentCrawler/1.0
+sources:
+  - id: elementy
+    seeds:
+      - https://elementy.ru/novosti_nauki/434410/Rezultaty_analiza_obraztsov_Chane_6_oprovergayut_gipotezu_o_pozdney_tyazheloy_bombardirovke_Luny/t21095/Astronomiya
+      - https://elementy.ru/nauchno-populyarnaya_biblioteka/430399/Otkuda_astronomy_eto_znayut
+      - https://elementy.ru/nauchno-populyarnaya_biblioteka/437698/Strannye_gorizonty_Vselennoy
+    allowed_hosts: [elementy.ru]
+    allowed_path_prefixes: [/novosti_nauki/, /nauchno-populyarnaya_biblioteka/]
+    document_pattern: '^/(novosti_nauki|nauchno-populyarnaya_biblioteka)/[0-9]+/[^/]+(?:/t[0-9]+/[^/]+)?$'
+    follow_links: false
+    encoding: utf-8

@@ -1,0 +1,8 @@
+[
+  {"title":"Красный автомобиль","body":"дорога","source":"fixture-a"},
+  {"title":"Желтый автомобиль","body":"дорога институт","source":"fixture-a"},
+  {"title":"Руки и ноги","body":"человек","source":"fixture-a"},
+  {"title":"Руки","body":"механизм","source":"fixture-b"},
+  {"title":"Авиационный институт","body":"самолет","source":"fixture-b"},
+  {"title":"🚀","body":"✨","source":"fixture-b"}
+]
