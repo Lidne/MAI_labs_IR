@@ -12,5 +12,16 @@ services:
       timeout: 5s
       retries: 30
 
+  mongo-express:
+    image: mongo-express:1.0.2
+    depends_on:
+      mongo:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8081:8081"
+    environment:
+      ME_CONFIG_MONGODB_URL: "${MONGO_EXPRESS_MONGODB_URL:-mongodb://mongo:27017/?replicaSet=ir}"
+      ME_CONFIG_BASICAUTH: "false"
+
 volumes:
   mongo-data:

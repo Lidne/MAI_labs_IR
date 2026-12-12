@@ -14,7 +14,7 @@ def word_count(text):
     return len(re.findall(r"[A-Za-zА-Яа-яЁё]+", text))
 
 
-def extract(raw_html, source, extraction_version=EXTRACTION_VERSION):
+def extract(raw_html, source, extraction_version=EXTRACTION_VERSION, *, soup=None):
     if source == SYNTHETIC_SOURCE:
         from biomed_extract import WORD_PATTERN
 
@@ -31,7 +31,7 @@ def extract(raw_html, source, extraction_version=EXTRACTION_VERSION):
                 "article_type": "synthetic", "text_sha256": hashlib.sha256(" ".join(body.split()).encode()).hexdigest()}
     if source in ("mdpi", "frontiers"):
         from biomed_extract import extract_biomed
-        return extract_biomed(raw_html, source, legacy=extraction_version == LEGACY_EXTRACTION_VERSION)
+        return extract_biomed(raw_html, source, legacy=extraction_version == LEGACY_EXTRACTION_VERSION, soup=soup)
     if source in ("habr", "elementy"):
         from expanded_extract import extract_expanded
         return extract_expanded(raw_html, source)

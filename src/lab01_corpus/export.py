@@ -30,8 +30,8 @@ def read_exclusions(exclusions=None):
     return exclusion_bytes, exclusion_rules
 
 
-def qualify(raw_html, source, url, rules, minimum_words, extraction_version=EXTRACTION_VERSION):
-    result = extract(raw_html, source, extraction_version)
+def qualify(raw_html, source, url, rules, minimum_words, extraction_version=EXTRACTION_VERSION, *, soup=None):
+    result = extract(raw_html, source, extraction_version, soup=soup)
     reason = result.get("reason")
     if url in rules:
         reason = rules[url]["reason"]

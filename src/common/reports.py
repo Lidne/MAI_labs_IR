@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import statistics
+import subprocess
 from tempfile import TemporaryDirectory
 from xml.sax.saxutils import escape as xml_escape
 from zoneinfo import ZoneInfo
@@ -15,6 +16,7 @@ LABS = ("01", "02", "03", "04", "05", "07", "08")
 REPORT_TITLE = "Отчет по лабораторным курса инф. поиск"
 REPORT_MARKDOWN = Path("reports") / (REPORT_TITLE + ".md")
 REPORT_PDF = Path("reports") / (REPORT_TITLE + ".pdf")
+REPORT_PATTERN = Path("report_pattern")
 START = "<!-- GENERATED_RESULTS_START -->"
 END = "<!-- GENERATED_RESULTS_END -->"
 INVALIDATED_SNAPSHOTS = {"c98b36decbd8bef4d46c0c263a0ef588bc015e3a8480f0e3aa88e4621e3c9ca9"}
@@ -52,7 +54,7 @@ def digest(path):
 
 def identity():
     fields = {}
-    for line in Path("report_pattern/me.txt").read_text(encoding="utf-8").splitlines():
+    for line in (REPORT_PATTERN / "me.txt").read_text(encoding="utf-8").splitlines():
         key, separator, value = line.partition(":")
         if separator:
             fields[key.strip().lower()] = value.strip()
@@ -215,10 +217,45 @@ def inline(text):
     return text
 
 
+def render_cover(directory, person, student, date):
+    escapes = str.maketrans({
+        "\\": r"\textbackslash{}", "{": r"\{", "}": r"\}", "$": r"\$",
+        "&": r"\&", "%": r"\%", "#": r"\#", "_": r"\_",
+        "^": r"\textasciicircum{}", "~": r"\textasciitilde{}",
+    })
+    fields = {
+        "Heading": REPORT_TITLE,
+        "Student": student,
+        "Teacher": person.get("преподаватель", ""),
+        "Group": person["группа"],
+        "Date": date,
+        "Year": date[:4],
+    }
+    preamble, _ = (REPORT_PATTERN / "report.tex").read_text(encoding="utf-8").split(r"\begin{document}", 1)
+    source = directory / "cover.tex"
+    source.write_text(
+        preamble + "\\input{glyphtounicode}\n\\pdfgentounicode=1\n"
+        + "\n".join(rf"\newcommand{{\Report{key}}}{{{value.translate(escapes)}}}" for key, value in fields.items())
+        + "\n\\begin{document}\n\\input{src/titlepage}\n\\end{document}\n",
+        encoding="utf-8",
+    )
+    try:
+        result = subprocess.run(
+            ["pdflatex", "-no-shell-escape", "-halt-on-error", "-interaction=nonstopmode",
+             f"-output-directory={directory.resolve()}", str(source.resolve())],
+            cwd=REPORT_PATTERN, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            encoding="utf-8", errors="replace",
+        )
+    except FileNotFoundError as error:
+        raise ValueError("Для сборки титула нужен pdflatex (TeX Live с поддержкой кириллицы)") from error
+    if result.returncode:
+        raise ValueError(f"Ошибка сборки титула из report_pattern:\n{result.stdout}")
+    return source.with_suffix(".pdf")
+
+
 def render_pdf(markdown, path, person, date, sections):
     import reportlab
     from reportlab.lib import colors
-    from reportlab.lib.enums import TA_CENTER, TA_RIGHT
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
@@ -227,7 +264,7 @@ def render_pdf(markdown, path, person, date, sections):
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, PageBreak, LongTable, TableStyle, Image
     from reportlab.platypus.tableofcontents import TableOfContents
     import pypdf
-    from pypdf import PdfReader
+    from pypdf import PdfReader, PdfWriter
 
     font_root = Path("/usr/share/fonts/truetype/dejavu")
     for name, file in (("DejaVu", "DejaVuSans.ttf"), ("DejaVuBold", "DejaVuSans-Bold.ttf"), ("DejaVuMono", "DejaVuSansMono.ttf")):
@@ -238,16 +275,8 @@ def render_pdf(markdown, path, person, date, sections):
     chapter = ParagraphStyle("RussianChapter", parent=heading, fontSize=15, leading=20, spaceBefore=0, spaceAfter=14)
     small = ParagraphStyle("RussianSmall", parent=body, fontSize=7.5, leading=10, spaceAfter=0)
     code = ParagraphStyle("RussianCode", parent=small, fontName="DejaVuMono", fontSize=7, leading=10, backColor=colors.HexColor("#f1f3f5"), spaceAfter=6)
-    center = ParagraphStyle("RussianCenter", parent=body, alignment=TA_CENTER, fontSize=12, leading=18)
-    cover_title = ParagraphStyle("RussianTitle", parent=center, fontName="DejaVuBold", fontSize=15, leading=20)
-    right = ParagraphStyle("RussianRight", parent=body, alignment=TA_RIGHT)
-    story = [Paragraph("Московский авиационный институт<br/>(национальный исследовательский университет)", center), Spacer(1, 15 * mm),
-             Paragraph("Факультет информационных технологий<br/>и прикладной математики", center), Spacer(1, 10 * mm),
-             Paragraph("Кафедра вычислительной математики и программирования", center), Spacer(1, 18 * mm),
-             Paragraph(inline(REPORT_TITLE), cover_title), Paragraph("Курс «Информационный поиск»", center), Spacer(1, 18 * mm),
-             Paragraph("Студент: " + inline(person["фио"]), right), Paragraph("Группа: " + inline(person["группа"]), right),
-             Paragraph("Дата формирования: " + date, right), Paragraph("Оценка: __________________", right), Paragraph("Подпись: _________________", right),
-             Spacer(1, 15 * mm), Paragraph("Москва, " + date[:4], center), PageBreak()]
+    # Пустая первая страница сохраняет номера страниц и ссылки оглавления при вставке титула.
+    story = [PageBreak()]
     contents = TableOfContents()
     contents.levelStyles = [ParagraphStyle("RussianContents", parent=body, fontSize=10, leading=16)]
     contents.dotsMinLevel = 0
@@ -312,9 +341,6 @@ def render_pdf(markdown, path, person, date, sections):
     def footer(canvas, document):
         canvas.setFont("DejaVu", 8)
         canvas.drawRightString(190 * mm, 12 * mm, str(document.page))
-    doc = SimpleDocTemplate(str(path), pagesize=A4, leftMargin=20 * mm, rightMargin=20 * mm, topMargin=18 * mm, bottomMargin=20 * mm,
-                            title=REPORT_TITLE, author=person["фио"])
-
     def register_section(flowable):
         if isinstance(flowable, Paragraph) and flowable.style is chapter:
             title = flowable.getPlainText()
@@ -324,12 +350,28 @@ def render_pdf(markdown, path, person, date, sections):
                 doc.canv.addOutlineEntry(title, key)
                 doc.notify("TOCEntry", (0, title, doc.page, key))
 
-    doc.afterFlowable = register_section
-    doc.multiBuild(story, onFirstPage=footer, onLaterPages=footer)
+    student = person.get("фио на титуле") or person["фио"]
+    with TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        cover = PdfReader(render_cover(directory, person, student, date))
+        if len(cover.pages) != 1:
+            raise ValueError("Титул должен занимать одну страницу")
+        draft = directory / "draft.pdf"
+        doc = SimpleDocTemplate(str(draft), pagesize=A4, leftMargin=20 * mm, rightMargin=20 * mm,
+                                topMargin=18 * mm, bottomMargin=20 * mm, title=REPORT_TITLE, author=person["фио"])
+        doc.afterFlowable = register_section
+        doc.multiBuild(story, onLaterPages=footer)
+        writer = PdfWriter(clone_from=draft)
+        writer.pages[0].merge_page(cover.pages[0])
+        writer.write(path)
+        tex_version = cover.metadata.producer
+
     reader = PdfReader(str(path))
     page_texts = [page.extract_text() or "" for page in reader.pages]
     cover = " ".join(page_texts[0].split())
-    if REPORT_TITLE not in cover or person["фио"] not in cover or person["группа"] not in cover:
+    cover_fields = (REPORT_TITLE, student, person["группа"], "Преподаватель:", "Дата:", date,
+                    "Оценка:", "Подпись:", "Москва, " + date[:4])
+    if not all(field in cover for field in cover_fields):
         raise ValueError(f"Не прошла проверка кириллицы/титула: {path}")
     outline = reader.outline
     if [entry.title for entry in outline] != list(sections.values()):
@@ -347,7 +389,7 @@ def render_pdf(markdown, path, person, date, sections):
         "extracted_characters": sum(map(len, page_texts)),
         "cyrillic_verified": True,
         "section_pages": section_pages,
-        "versions": {"reportlab": reportlab.Version, "pypdf": pypdf.__version__},
+        "versions": {"reportlab": reportlab.Version, "pypdf": pypdf.__version__, "pdflatex": tex_version},
     }
 
 

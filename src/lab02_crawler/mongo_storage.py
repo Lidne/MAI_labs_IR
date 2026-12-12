@@ -61,6 +61,9 @@ class MongoStore:
         self.db.frontier.update_one({"_id": url, "status": "queued", "attempts": 0},
                                     {"$set": {"next_attempt_at": at}}, session=self.session)
 
+    def existing_frontier_urls(self, urls):
+        return {row["_id"] for row in self.db.frontier.find({"_id": {"$in": urls}}, {"_id": 1}, session=self.session)}
+
     def document(self, url):
         return self.db.documents.find_one({"_id": url}, session=self.session)
 
@@ -120,7 +123,9 @@ class MongoStore:
         return {row["_id"]: row["count"] for row in rows}
 
     def has_decision(self, key, value):
-        return self.db.collection_decisions.find_one({"reason": None, key: value}, {"_id": 1}, session=self.session) is not None
+        # Include both predicates from the partial index so MongoDB can use it.
+        query = {"reason": {"$type": "null"}, key: {"$eq": value, "$type": "string"}}
+        return self.db.collection_decisions.find_one(query, {"_id": 1}, session=self.session) is not None
 
     def record_decision(self, url, source, reason, body_hash, doi, result):
         extracted = {key: value for key, value in result.items() if key != "body"}

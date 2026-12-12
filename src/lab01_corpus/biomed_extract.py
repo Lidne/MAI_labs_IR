@@ -91,8 +91,9 @@ def mdpi_sections(soup, legacy=False):
             if not any(parent.name == "section" and parent.get("id", "").startswith("sec") for parent in node.parents)]
 
 
-def extract_biomed(raw_html, source, *, legacy=False):
-    soup = BeautifulSoup(raw_html, "html.parser")
+def extract_biomed(raw_html, source, *, legacy=False, soup=None):
+    if soup is None:
+        soup = BeautifulSoup(raw_html, "html.parser")
     doi = normalize_doi(meta(soup, "citation_doi"))
     title = meta(soup, "citation_title")
     journal = meta(soup, "citation_journal_title")

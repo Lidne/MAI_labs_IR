@@ -110,11 +110,16 @@ class BiomedDataTests(unittest.TestCase):
                 (work / (source + "-candidates.json")).write_text(json.dumps({"urls": urls}))
             command = [sys.executable, str(ROOT / "src/lab01_corpus/biomed_seed_queue.py"), "--config", str(config_path),
                        "--candidates", str(work), "--mdpi-count", "2", "--frontiers-count", "1"]
-            for _ in range(2):
-                run = subprocess.run(command, capture_output=True, text=True)
-                self.assertEqual(run.returncode, 0, run.stderr)
-                self.assertEqual(json.loads(run.stdout)["http_requests"], 0)
+            run = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(json.loads(run.stdout)["http_requests"], 0)
             with sqlite3.connect(database) as connection:
+                scheduled = connection.execute("SELECT url,next_attempt_at FROM frontier ORDER BY url").fetchall()
+            resumed = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(resumed.returncode, 0, resumed.stderr)
+            self.assertEqual(json.loads(resumed.stdout)["http_requests"], 0)
+            with sqlite3.connect(database) as connection:
+                self.assertEqual(connection.execute("SELECT url,next_attempt_at FROM frontier ORDER BY url").fetchall(), scheduled)
                 self.assertEqual(connection.execute("SELECT source,count(*) FROM frontier GROUP BY source ORDER BY source").fetchall(), [("frontiers", 1), ("mdpi", 2)])
                 self.assertEqual(connection.execute("SELECT count(*) FROM documents").fetchone()[0], 0)
             before = database.read_bytes()

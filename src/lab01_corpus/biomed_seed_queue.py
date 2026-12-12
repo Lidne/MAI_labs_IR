@@ -27,6 +27,7 @@ def main():
     database_path = config["database_path"]
     database_path.parent.mkdir(parents=True, exist_ok=True)
     result = {"database": config.get("mongo_database", str(database_path)), "http_requests": 0, "sources": {}}
+    print("Проверка очереди. HTTP-запросы начнутся после подготовки.", file=sys.stderr, flush=True)
     with Path(str(database_path) + ".lock").open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if Path(str(database_path) + ".frozen.json").exists():
@@ -53,8 +54,13 @@ def main():
                 before = crawler.frontier_count
                 epoch = time.time()
                 for offset in range(0, len(chosen), 500):
+                    batch = chosen[offset:offset + 500]
+                    existing = database.existing_frontier_urls(batch)
+                    missing = [(rank, url) for rank, url in enumerate(batch, offset) if url not in existing]
+                    if not missing:
+                        continue
                     with database.transaction():
-                        for rank, url in enumerate(chosen[offset:offset + 500], offset):
+                        for rank, url in missing:
                             crawler.enqueue(url, source)
                             database.schedule(url, epoch + rank / 1000.0)
                 result["sources"][source_id] = {"selected": len(chosen), "new_queue_rows": crawler.frontier_count - before,

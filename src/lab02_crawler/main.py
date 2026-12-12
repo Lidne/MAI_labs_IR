@@ -49,7 +49,7 @@ def normalize_url(value, base=None, tracking=()):
     return urlunsplit((parts.scheme.lower(), host, path, query, ""))
 
 
-def load_config(path):
+def load_config(path, *, default_delay_seconds=2.0):
     with path.open(encoding="utf-8") as stream:
         config = yaml.safe_load(stream)
     if not isinstance(config, dict) or not all(key in config for key in ("db", "logic", "sources")):
@@ -68,7 +68,7 @@ def load_config(path):
         raise ValueError("logic.mode: crawl или recheck")
     if "eligible_target" in logic and (type(logic["eligible_target"]) is not int or logic["eligible_target"] < 2):
         raise ValueError("logic.eligible_target должен быть целым числом от 2")
-    defaults = {"delay_seconds": 2.0, "recheck_after_seconds": 604800, "max_documents": 35000,
+    defaults = {"delay_seconds": default_delay_seconds, "recheck_after_seconds": 604800, "max_documents": 35000,
                 "max_frontier_urls": 300000, "request_timeout_seconds": 30, "max_attempts": 3,
                 "max_response_bytes": 8388608, "max_redirects": 5, "max_requests": 0, "min_free_disk_bytes": 0}
     for key, default in defaults.items():
@@ -268,7 +268,7 @@ class Crawler:
             return
         self.frontier_count += self.store.enqueue(normalized, source["id"], "queued", int(time.time()))
 
-    def document_saved(self, url, source, raw_html):
+    def document_saved(self, url, source, raw_html, *, soup=None):
         """Hook called within the transaction that writes a new HTML version."""
 
     def document_limit_reached(self):
@@ -307,6 +307,7 @@ class Crawler:
         except (LookupError, UnicodeError) as error:
             raise CrawlError("decode_error: " + str(error)) from error
         links = []
+        soup = None
         if is_xml:
             try:
                 root = ET.fromstring(raw_html)
@@ -343,7 +344,7 @@ class Crawler:
                         (final, raw_html, source["id"], now, now, headers.get("ETag"),
                          headers.get("Last-Modified"), digest, 200, len(body), encoding))))
                     self.event(final, "changed" if previous else "saved", str(len(body)))
-                    self.document_saved(final, source["id"], raw_html)
+                    self.document_saved(final, source["id"], raw_html, soup=soup)
             for link in links:
                 if link:
                     self.enqueue(urljoin(final, link), source)

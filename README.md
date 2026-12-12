@@ -6,7 +6,9 @@
 
 ## Среда и сборка
 
-Основная среда — Linux/WSL. Не использовать Windows Python внутри Linux окружения. Системные компоненты проекта автоматически не устанавливаются. Требуются существующие Python3.12+, g++ с C++17 и make. PDF создаются локально через ReportLab с кириллицей DejaVuSans из `/usr/share/fonts/truetype/dejavu/`.
+Основная среда — Linux/WSL. Не использовать Windows Python внутри Linux окружения. Системные компоненты проекта автоматически не устанавливаются. Требуются существующие Python3.12+, g++ с C++17 и make.
+
+Для `make reports` нужны шрифты DejaVuSans/DejaVuSansMono из `/usr/share/fonts/truetype/dejavu/` и `pdflatex` для титульного листа. В Ubuntu шаблон использует пакеты TeX Live `texlive-latex-recommended`, `texlive-latex-extra` и `texlive-lang-cyrillic`.
 
 ```sh
 python3 -m venv .venv
@@ -64,6 +66,8 @@ make package SNAPSHOT=data/snapshots/S1
 ```powershell
 docker compose up -d --wait
 ```
+
+Откройте Mongo Express на `http://127.0.0.1:8081/` и выберите базу `ir_biomed`. В `documents` лежат скачанные страницы, в `frontier` — очередь обхода, в `collection_decisions` — решения об отборе. Mongo Express подключается к сервису `mongo` по внутренней сети Compose. В локальной конфигурации MongoDB работает без учётных данных. Для подключения к базе с аутентификацией задайте переменную `MONGO_EXPRESS_MONGODB_URL` с URI и нужным `authSource` перед запуском Compose.
 
 Следующие команды выполняются в Ubuntu WSL, где создана общая `.venv`. Из другой WSL-среды можно перейти командой `wsl.exe -d Ubuntu --cd /mnt/c/Users/george/Projects/MaiLabs/MAI_labs_IR`.
 

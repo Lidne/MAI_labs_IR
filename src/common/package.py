@@ -328,7 +328,7 @@ def main():
     make test
 
 Локальные тесты работают без интернета после установки зависимостей. Компоненты системы и глобальный PATH не менять.
-Для отчётов требуется DejaVuSans/DejaVuSansMono в /usr/share/fonts/truetype/dejavu/.
+Для отчётов нужны DejaVuSans/DejaVuSansMono и pdflatex с поддержкой кириллицы. Пакеты для Ubuntu перечислены в README.md.
 Единый PDF по всем работам передаётся отдельно. Путь и SHA-256 записаны в package-manifest.json.
 
 Общий корпус, сырые HTML/SQLite и бинарные индексы в эти семь архивов не входят.

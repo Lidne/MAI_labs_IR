@@ -38,8 +38,9 @@ class ArticleCollector(Crawler):
         self.accepted = Counter(self.store.accepted_counts())
         self.total = self.accepted.total()
 
-    def document_saved(self, url, source, raw_html):
-        result, reason, doi = qualify(raw_html, source, url, self.rules["urls"], MINIMUM_WORDS, self.extraction_version)
+    def document_saved(self, url, source, raw_html, *, soup=None):
+        result, reason, doi = qualify(raw_html, source, url, self.rules["urls"], MINIMUM_WORDS,
+                                      self.extraction_version, soup=soup)
         body_hash = result.get("text_sha256")
         if not reason:
             if doi and self.store.has_decision("doi", doi):
@@ -76,7 +77,7 @@ def main():
     parser.add_argument("--target", type=int)
     parser.add_argument("--exclusions", type=Path)
     args = parser.parse_args()
-    config = load_config(args.config.resolve())
+    config = load_config(args.config.resolve(), default_delay_seconds=1.0)
     target = args.target if args.target is not None else config["logic"].get("eligible_target", 31000)
     if target < 2:
         parser.error("для двух источников нужно не менее двух статей")

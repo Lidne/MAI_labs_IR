@@ -4,7 +4,7 @@ db:
   database: ir_biomed
 logic:
   mode: crawl
-  delay_seconds: 2.5
+  delay_seconds: 0.5
   recheck_after_seconds: 604800
   max_documents: 48000
   eligible_target: 31000
@@ -20,11 +20,14 @@ sources:
     seeds: [https://www.mdpi.com/1422-0067/19/11/3292]
     allowed_hosts: [www.mdpi.com]
     allowed_path_prefixes: [/1422-0067/]
-    document_pattern: '^/1422-0067/[0-9]+/[0-9]+/[0-9]+/?$'
+    document_pattern: "^/1422-0067/[0-9]+/[0-9]+/[0-9]+/?$"
     follow_links: false
     encoding: utf-8
   - id: frontiers
-    seeds: [https://www.frontiersin.org/journals/neuroscience/articles/10.3389/fnins.2010.00058/full]
+    seeds:
+      [
+        https://www.frontiersin.org/journals/neuroscience/articles/10.3389/fnins.2010.00058/full,
+      ]
     allowed_hosts: [www.frontiersin.org]
     allowed_path_prefixes: [/journals/]
     document_pattern: '^/journals/[^/]+/articles/10\.3389/(fimmu|fmicb|fcell|fphys|fnins|fmed|fonc|fgene|fcimb|fnut)\.[0-9]{4}\.[0-9]+/full$'

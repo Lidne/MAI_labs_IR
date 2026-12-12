@@ -55,6 +55,10 @@ class SQLiteStore:
     def schedule(self, url, at):
         self.db.execute("UPDATE frontier SET next_attempt_at=? WHERE url=? AND status='queued' AND attempts=0", (at, url))
 
+    def existing_frontier_urls(self, urls):
+        placeholders = ",".join("?" for _ in urls)
+        return {row[0] for row in self.db.execute(f"SELECT url FROM frontier WHERE url IN ({placeholders})", urls)}
+
     def document(self, url):
         return self.db.execute("SELECT * FROM documents WHERE url=?", (url,)).fetchone()
 
