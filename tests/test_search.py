@@ -1,12 +1,9 @@
-"""Сценарии настоящего CLI и HTTP с независимыми множествами expected."""
+"""Проверка HTTP-интерфейса и его согласованности с CLI."""
 import importlib.util
-import json
 import os
 from pathlib import Path
-import random
 import re
 import subprocess
-import sys
 import tempfile
 import threading
 import unittest
@@ -48,64 +45,10 @@ def decode_blocks(output):
 
 
 class SearchTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.temp = tempfile.TemporaryDirectory()
-        cls.path = Path(cls.temp.name)
-        docs = json.loads(Path("tests/fixtures/documents.json").read_text(encoding="utf-8"))
-        cls.index = build(docs, cls.path / "six")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.temp.cleanup()
-
-    def test_golden_queries_and_errors(self):
-        expected = json.loads(Path("tests/expected/queries.json").read_text(encoding="utf-8"))
-        result = invoke("ir_search", "--index", self.index, data="\n".join(expected) + "\n")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        for (query, ids), (status, actual) in zip(expected.items(), decode_blocks(result.stdout), strict=True):
-            self.assertEqual(status, ["OK", str(len(ids))], query)
-            self.assertEqual(actual, ids, query)
-        errors = ["a ||", "()", "a & b", "a | b", "(a", "!", "a)", "а" * 4097,
-                  "!" * 129 + "a", "(" * 129 + "a" + ")" * 129, "a " * 4097]
-        result = invoke("ir_search", "--index", self.index, data="\n".join(errors + ["руки"]) + "\n")
-        blocks = decode_blocks(result.stdout)
-        self.assertEqual(len(blocks), len(errors) + 1)
-        for status, ids in blocks[:-1]:
-            self.assertEqual(status[0], "ERROR")
-            self.assertFalse(ids)
-        self.assertEqual(blocks[-1][1], [3, 4])
-        final = invoke("ir_search", "--index", self.index, data="  руки\t&& !ноги\r\nинститут")
-        self.assertEqual([ids for _, ids in decode_blocks(final.stdout)], [[4], [2, 5]])
-
-    def test_random_expression_oracle(self):
-        rng = random.Random(7108)
-        universe = set(range(1, 7))
-        terms = {"автомобиль": {1, 2}, "руки": {3, 4}, "ноги": {3}, "институт": {2, 5}, "zzz": set()}
-
-        def expression(depth):
-            if not depth or rng.randrange(4) == 0:
-                term = rng.choice(list(terms))
-                return term, terms[term]
-            if rng.randrange(3) == 0:
-                query, values = expression(depth - 1)
-                return f"!({query})", universe - values
-            left, first = expression(depth - 1)
-            right, second = expression(depth - 1)
-            operator = rng.choice(["||", "&&", " "])
-            return f"({left}){operator}({right})", first | second if operator == "||" else first & second
-
-        cases = [expression(4) for _ in range(100)]
-        result = invoke("ir_search", "--index", self.index, data="\n".join(q for q, _ in cases))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        for (query, ids), (status, actual) in zip(cases, decode_blocks(result.stdout), strict=True):
-            self.assertEqual(status, ["OK", str(len(ids))], query)
-            self.assertEqual(actual, sorted(ids), query)
-
-    def test_stem_shared_normalization(self):
-        index = build([{"title": "РУКИ ЁЛКА", "body": "машинами", "source": "test"}], self.path / "stem", "stem-ru-v1")
-        result = invoke("ir_search", "--index", index, data="рука\nелки\nмашина\n")
-        self.assertEqual([ids for _, ids in decode_blocks(result.stdout)], [[1], [1], [1]])
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name)
 
     def test_page_boundaries_and_web(self):
         documents = [{"title": f'Общий <&> "{i}"', "body": "общий", "source": "test"} for i in range(101)]
@@ -132,11 +75,8 @@ class SearchTests(unittest.TestCase):
                           {"page": "a"}, {"page": "9" * 30}, {"q": "а" * 4097}]:
                 with self.assertRaises(HTTPError) as error:
                     urlopen(base + "/search?" + urlencode(query))
-                self.assertEqual(error.exception.code, 400)
-            for size in [0, 1, 49, 50, 51, 100]:
-                # CLI offsets check no overlap or truncation for every requested boundary.
-                result = invoke("ir_search", "--index", index, "--offset", size, "--limit", 50, data="общий")
-                self.assertEqual(decode_blocks(result.stdout)[0][1], list(range(size + 1, min(size + 50, 101) + 1)))
+                with error.exception as response:
+                    self.assertEqual(response.code, 400)
         finally:
             server.shutdown()
             server.server_close()

@@ -297,6 +297,7 @@ def main():
     extra, skipped = artifacts()
     shared.update(extra)
     # Все исходные разделы нужны make reports после распаковки.
+    shared.update(Path("reports/figures").glob("*.png"))
     for lab in LABS:
         for name in ("report.md", "README-run.md"):
             shared.add(Path("reports") / ("lab" + lab) / name)

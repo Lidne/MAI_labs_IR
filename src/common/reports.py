@@ -9,7 +9,6 @@ import re
 import statistics
 import subprocess
 from tempfile import TemporaryDirectory
-from xml.sax.saxutils import escape as xml_escape
 from zoneinfo import ZoneInfo
 
 LABS = ("01", "02", "03", "04", "05", "07", "08")
@@ -17,8 +16,6 @@ REPORT_TITLE = "Отчет по лабораторным курса инф. по
 REPORT_MARKDOWN = Path("reports") / (REPORT_TITLE + ".md")
 REPORT_PDF = Path("reports") / (REPORT_TITLE + ".pdf")
 REPORT_PATTERN = Path("report_pattern")
-START = "<!-- GENERATED_RESULTS_START -->"
-END = "<!-- GENERATED_RESULTS_END -->"
 INVALIDATED_SNAPSHOTS = {"c98b36decbd8bef4d46c0c263a0ef588bc015e3a8480f0e3aa88e4621e3c9ca9"}
 
 
@@ -209,243 +206,145 @@ def collect_results(snapshot, lab, pipelines, benchmarks, snapshot_hash):
     return "\n".join(lines), complete
 
 
-def inline(text):
-    text = xml_escape(text)
-    text = re.sub(r"`([^`]+)`", r'<font name="DejaVuMono">\1</font>', text)
-    text = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", text)
-    text = re.sub(r"\[([^]]+)\]\([^)]+\)", r"\1", text)
-    return text
-
-
-def render_cover(directory, person, student, date):
+def tex(text):
     escapes = str.maketrans({
         "\\": r"\textbackslash{}", "{": r"\{", "}": r"\}", "$": r"\$",
         "&": r"\&", "%": r"\%", "#": r"\#", "_": r"\_",
-        "^": r"\textasciicircum{}", "~": r"\textasciitilde{}",
+        "«": r"\guillemotleft{}", "»": r"\guillemotright{}",
+        "|": r"\textbar{}", "−": "$-$",
     })
-    fields = {
-        "Heading": REPORT_TITLE,
-        "Student": student,
-        "Teacher": person.get("преподаватель", ""),
-        "Group": person["группа"],
-        "Date": date,
-        "Year": date[:4],
-    }
-    preamble, _ = (REPORT_PATTERN / "report.tex").read_text(encoding="utf-8").split(r"\begin{document}", 1)
-    source = directory / "cover.tex"
-    source.write_text(
-        preamble + "\\input{glyphtounicode}\n\\pdfgentounicode=1\n"
-        + "\n".join(rf"\newcommand{{\Report{key}}}{{{value.translate(escapes)}}}" for key, value in fields.items())
-        + "\n\\begin{document}\n\\input{src/titlepage}\n\\end{document}\n",
-        encoding="utf-8",
-    )
-    try:
-        result = subprocess.run(
-            ["pdflatex", "-no-shell-escape", "-halt-on-error", "-interaction=nonstopmode",
-             f"-output-directory={directory.resolve()}", str(source.resolve())],
-            cwd=REPORT_PATTERN, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            encoding="utf-8", errors="replace",
-        )
-    except FileNotFoundError as error:
-        raise ValueError("Для сборки титула нужен pdflatex (TeX Live с поддержкой кириллицы)") from error
-    if result.returncode:
-        raise ValueError(f"Ошибка сборки титула из report_pattern:\n{result.stdout}")
-    return source.with_suffix(".pdf")
+    return text.translate(escapes).replace("[!]", r"\textbf{[!]}").replace("№", r"\textnumero~")
 
 
-def render_pdf(markdown, path, person, date, sections):
-    import reportlab
-    from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4
-    from reportlab.lib.styles import ParagraphStyle
-    from reportlab.lib.units import mm
-    from reportlab.pdfbase import pdfmetrics
-    from reportlab.pdfbase.ttfonts import TTFont
-    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, PageBreak, LongTable, TableStyle, Image
-    from reportlab.platypus.tableofcontents import TableOfContents
-    import pypdf
-    from pypdf import PdfReader, PdfWriter
-
-    font_root = Path("/usr/share/fonts/truetype/dejavu")
-    for name, file in (("DejaVu", "DejaVuSans.ttf"), ("DejaVuBold", "DejaVuSans-Bold.ttf"), ("DejaVuMono", "DejaVuSansMono.ttf")):
-        pdfmetrics.registerFont(TTFont(name, str(font_root / file)))
-    pdfmetrics.registerFontFamily("DejaVu", normal="DejaVu", bold="DejaVuBold", italic="DejaVu", boldItalic="DejaVuBold")
-    body = ParagraphStyle("RussianBody", fontName="DejaVu", fontSize=9, leading=13, spaceAfter=7, wordWrap="CJK")
-    heading = ParagraphStyle("RussianHeading", parent=body, fontName="DejaVuBold", fontSize=13, leading=17, spaceBefore=13, spaceAfter=9, keepWithNext=True)
-    chapter = ParagraphStyle("RussianChapter", parent=heading, fontSize=15, leading=20, spaceBefore=0, spaceAfter=14)
-    small = ParagraphStyle("RussianSmall", parent=body, fontSize=7.5, leading=10, spaceAfter=0)
-    code = ParagraphStyle("RussianCode", parent=small, fontName="DejaVuMono", fontSize=7, leading=10, backColor=colors.HexColor("#f1f3f5"), spaceAfter=6)
-    # Пустая первая страница сохраняет номера страниц и ссылки оглавления при вставке титула.
-    story = [PageBreak()]
-    contents = TableOfContents()
-    contents.levelStyles = [ParagraphStyle("RussianContents", parent=body, fontSize=10, leading=16)]
-    contents.dotsMinLevel = 0
-    story.extend([Paragraph("Оглавление", chapter), contents])
-    lines = markdown.splitlines()
-    bookmarks = {title: "lab" + lab for lab, title in sections.items()}
-    index = 0
-    while index < len(lines):
-        line = lines[index]
-        if not line.strip() or line.startswith("<!--"):
-            index += 1
-            continue
-        picture = re.fullmatch(r"!\[([^]]*)\]\(([^)]+)\)", line)
-        if picture:
-            image_path = Path(picture.group(2))
-            if not image_path.is_file():
-                raise ValueError(f"Отсутствует иллюстрация: {image_path}")
-            picture_flow = Image(str(image_path))
-            scale = min(170 * mm / picture_flow.imageWidth, 110 * mm / picture_flow.imageHeight)
-            picture_flow.drawWidth = picture_flow.imageWidth * scale
-            picture_flow.drawHeight = picture_flow.imageHeight * scale
-            story.extend([picture_flow, Paragraph(inline(picture.group(1)), small), Spacer(1, 5 * mm)])
-            index += 1
-            continue
-        if line.startswith("```"):
-            index += 1
-            block = []
-            while index < len(lines) and not lines[index].startswith("```"):
-                block.append(lines[index])
-                index += 1
-            for entry in block:
-                story.append(Paragraph(xml_escape(entry).replace(" ", "&#160;"), code))
-            index += 1
-            continue
-        if line.startswith("|"):
-            table_rows = []
-            while index < len(lines) and lines[index].startswith("|"):
-                cells = [cell.strip() for cell in lines[index].strip("|").split("|")]
-                if not all(re.fullmatch(r"[: -]+", cell) for cell in cells):
-                    table_rows.append([Paragraph(inline(cell), small) for cell in cells])
-                index += 1
-            columns = max(map(len, table_rows))
-            for row in table_rows:
-                row.extend([""] * (columns - len(row)))
-            table = LongTable(table_rows, colWidths=[170 * mm / columns] * columns, repeatRows=1, hAlign="LEFT")
-            table.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#dce4ec")), ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#aab2bb")), ("VALIGN", (0, 0), (-1, -1), "TOP"), ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5)]))
-            story.extend([table, Spacer(1, 5 * mm)])
-            continue
-        if line.startswith("#"):
-            title = line.lstrip("# ")
-            if line.startswith("## ") and title in bookmarks:
-                story.extend([PageBreak(), Paragraph(inline(title), chapter)])
-            else:
-                story.append(Paragraph(inline(title), heading))
+def render_section(body):
+    lines = []
+    for block in body.strip().split("\n\n"):
+        if block.startswith("|"):
+            rows = [row.strip("|").split("|") for row in block.splitlines()]
+            columns = "l" + "r" * (len(rows[0]) - 1)
+            if rows[0][-1].strip() in ("Поле", "Содержание", "После нормализации", "Результат"):
+                columns = "l" * len(columns)
+            lines.append(r"\begin{center}\begin{tabular}{" + columns + r"}\hline")
+            for i, row in enumerate(rows):
+                if i == 1:
+                    lines.append(r"\hline")
+                else:
+                    lines.append(" & ".join(tex(cell.strip()) for cell in row) + r" \\")
+            lines.append(r"\hline\end{tabular}\end{center}")
+        elif block.startswith("- "):
+            lines.append(r"\begin{itemize}")
+            lines.extend(r"\item " + tex(item[2:]) for item in block.splitlines())
+            lines.append(r"\end{itemize}")
+        elif block.startswith("!["):
+            caption, image = re.fullmatch(r"!\[(.+)\]\((figures/[\w.-]+)\)", block).groups()
+            options = "height=90mm"
+            if image == "figures/biomed-home.png":
+                options = "trim=0 460bp 0 0,clip"
+            lines.append(r"\begin{center}\includegraphics[width=\linewidth," + options + r",keepaspectratio]{../reports/"
+                         + image + r"}\par\small " + tex(caption) + r"\end{center}")
         else:
-            paragraph = [line]
-            while index + 1 < len(lines) and lines[index + 1].strip() and not lines[index + 1].startswith(("#", "|", "```", "<!--", "- ")):
-                index += 1
-                paragraph.append(lines[index])
-            story.append(Paragraph(inline(" ".join(paragraph)), body))
-        index += 1
-    def footer(canvas, document):
-        canvas.setFont("DejaVu", 8)
-        canvas.drawRightString(190 * mm, 12 * mm, str(document.page))
-    def register_section(flowable):
-        if isinstance(flowable, Paragraph) and flowable.style is chapter:
-            title = flowable.getPlainText()
-            if title in bookmarks:
-                key = bookmarks[title]
-                doc.canv.bookmarkPage(key)
-                doc.canv.addOutlineEntry(title, key)
-                doc.notify("TOCEntry", (0, title, doc.page, key))
+            lines.append(tex(block) + r"\par")
+    return "\n".join(lines)
 
+
+def render_pdf(chapters, path, person, date):
+    import pypdf
+
+    preamble = (REPORT_PATTERN / "report.tex").read_text(encoding="utf-8").split(r"\begin{document}")[0]
     student = person.get("фио на титуле") or person["фио"]
-    with TemporaryDirectory() as temporary:
-        directory = Path(temporary)
-        cover = PdfReader(render_cover(directory, person, student, date))
-        if len(cover.pages) != 1:
-            raise ValueError("Титул должен занимать одну страницу")
-        draft = directory / "draft.pdf"
-        doc = SimpleDocTemplate(str(draft), pagesize=A4, leftMargin=20 * mm, rightMargin=20 * mm,
-                                topMargin=18 * mm, bottomMargin=20 * mm, title=REPORT_TITLE, author=person["фио"])
-        doc.afterFlowable = register_section
-        doc.multiBuild(story, onLaterPages=footer)
-        writer = PdfWriter(clone_from=draft)
-        writer.pages[0].merge_page(cover.pages[0])
-        writer.write(path)
-        tex_version = cover.metadata.producer
-
-    reader = PdfReader(str(path))
-    page_texts = [page.extract_text() or "" for page in reader.pages]
-    cover = " ".join(page_texts[0].split())
-    cover_fields = (REPORT_TITLE, student, person["группа"], "Преподаватель:", "Дата:", date,
-                    "Оценка:", "Подпись:", "Москва, " + date[:4])
-    if not all(field in cover for field in cover_fields):
-        raise ValueError(f"Не прошла проверка кириллицы/титула: {path}")
-    outline = reader.outline
-    if [entry.title for entry in outline] != list(sections.values()):
-        raise ValueError(f"Не прошла проверка порядка разделов: {path}")
-    section_pages = {}
-    previous_page = 2
-    for lab, entry in zip(sections, outline):
-        page = reader.get_destination_page_number(entry) + 1
-        if page <= previous_page or entry.title not in " ".join(page_texts[page - 1].split()):
-            raise ValueError(f"Не прошла проверка страницы ЛР{lab}: {path}")
-        section_pages[lab] = page
-        previous_page = page
-    return {
-        "pages": len(reader.pages),
-        "extracted_characters": sum(map(len, page_texts)),
-        "cyrillic_verified": True,
-        "section_pages": section_pages,
-        "versions": {"reportlab": reportlab.Version, "pypdf": pypdf.__version__, "pdflatex": tex_version},
-    }
+    fields = {"Heading": REPORT_TITLE, "Student": student, "Group": person["группа"],
+              "Teacher": person.get("преподаватель", ""), "Date": date, "Year": date[:4]}
+    source = [preamble, r"\input{glyphtounicode}\pdfgentounicode=1\emergencystretch=3em",
+              r"\hypersetup{hidelinks,bookmarksdepth=0,pdftitle={" + tex(REPORT_TITLE) + "}}"]
+    source.extend(rf"\newcommand{{\Report{key}}}{{{tex(value)}}}" for key, value in fields.items())
+    source.append(r"\begin{document}\input{src/titlepage}")
+    headings = ("Описание", "Исходный код", "Выводы", "Список литературы")
+    for lab, chapter in chapters.items():
+        title, body = chapter.split("\n", 1)
+        task, *parts = body.split("\n## ")
+        title = title.removeprefix("# ")
+        source.extend([r"\setcounter{section}{0}", rf"\pdfbookmark[0]{{{tex(title)}}}{{lab{lab}}}",
+                       r"\CWHeader{" + tex(title) + "}", render_section(task)])
+        for heading, part in zip(headings, parts, strict=True):
+            name, content = part.split("\n", 1)
+            if name != heading:
+                raise ValueError(f"ЛР{lab}: ожидался раздел {heading}")
+            source.append(r"\clearpage")
+            if name == headings[-1]:
+                source.append(r"\begin{thebibliography}{99}")
+                for i, item in enumerate(content.strip().splitlines()):
+                    source.append(rf"\bibitem{{lab{lab}-{i}}}" + tex(item.removeprefix("- ")))
+                source.append(r"\end{thebibliography}")
+            else:
+                source.extend([r"\section{" + name + "}", render_section(content)])
+        source.append(r"\clearpage")
+    source.append(r"\end{document}")
+    directory = path.parent.resolve()
+    document = directory / "combined.tex"
+    document.write_text("\n".join(source), encoding="utf-8")
+    for _ in range(2):
+        run = subprocess.run(
+            ["pdflatex", "-no-shell-escape", "-halt-on-error", "-interaction=nonstopmode",
+             f"-output-directory={directory}", str(document)], cwd=REPORT_PATTERN,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
+        )
+        if run.returncode:
+            raise ValueError(run.stdout[-2000:])
+    for line in run.stdout.splitlines():
+        if "Overfull" in line:
+            print(line)
+    document.with_suffix(".pdf").replace(path)
+    reader = pypdf.PdfReader(path)
+    pages = [" ".join(page.extract_text().split()) for page in reader.pages]
+    if not all(value in pages[0] for value in (REPORT_TITLE, student, person["группа"], date)):
+        raise ValueError(pages[0])
+    starts = {}
+    for lab, bookmark in zip(chapters, reader.outline, strict=True):
+        page = reader.get_destination_page_number(bookmark)
+        if "Лабораторная работа" not in pages[page]:
+            raise ValueError(pages[page][:100])
+        starts[lab] = page + 1
+    return {"pages": len(pages), "section_pages": starts, "cyrillic_verified": True,
+            "extracted_characters": sum(map(len, pages)),
+            "versions": {"pypdf": pypdf.__version__, "pdflatex": reader.metadata.producer}}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--snapshot", type=Path, default=Path(os.environ.get("SNAPSHOT", "data/snapshots/S1")))
+    parser.add_argument("--snapshot", type=Path, default=Path(os.environ.get("SNAPSHOT", "data/snapshots/biomed-tested")))
     args = parser.parse_args()
     person = identity()
-    pipelines = completed_runs("pipeline")
-    benchmarks = completed_runs("benchmark")
-    snapshot_hash = digest(args.snapshot / "corpus.bin") if (args.snapshot / "manifest.json").exists() else None
-    if snapshot_hash:
-        pipelines = [(path, metadata) for path, metadata in pipelines if metadata.get("snapshot_sha256") == snapshot_hash]
-        benchmarks = [(path, metadata) for path, metadata in benchmarks if metadata.get("source_snapshot_sha256") == snapshot_hash]
     date = datetime.now(ZoneInfo("Europe/Moscow")).strftime("%Y-%m-%d")
-    manifest = {"date": date, "complete_acceptance": False, "snapshot": str(args.snapshot), "reports": {}}
-    sections = {}
-    chapters = []
-    updated_sources = {}
-    for lab in LABS:
-        directory = Path("reports") / ("lab" + lab)
-        markdown_path = directory / "report.md"
-        text = markdown_path.read_text(encoding="utf-8")
-        text = re.sub(r"^Студент:.*$", f"Студент: {person['фио']}. Группа: {person['группа']}. Дата формирования: {date}.", text, count=1, flags=re.MULTILINE)
-        if START not in text or END not in text:
-            raise ValueError(f"Нет маркеров результатов: {markdown_path}")
-        before, rest = text.split(START, 1)
-        _, after = rest.split(END, 1)
-        lab_results, complete = collect_results(args.snapshot, lab, pipelines, benchmarks, snapshot_hash)
-        manifest["complete_acceptance"] = complete
-        text = before + START + "\n" + lab_results + "\n" + END + after
-        title, body = text.split("\n", 1)
-        sections[lab] = title.removeprefix("# ")
-        body = re.sub(r"(?m)^Студент:.*\n", "", body, count=1)
-        chapters.append("#" + title + "\n\n" + re.sub(r"(?m)^(#{2,5} )", r"#\1", body.strip()))
-        updated_sources[lab] = (markdown_path, text)
-    body = "\n\n".join(chapters) + "\n"
-    with TemporaryDirectory(dir=REPORT_PDF.parent) as temporary:
-        staged_pdf = Path(temporary) / REPORT_PDF.name
-        validation = render_pdf(body, staged_pdf, person, date, sections)
-        REPORT_MARKDOWN.write_text(
-            f"# {REPORT_TITLE}\n\nСтудент: {person['фио']}. Группа: {person['группа']}. Дата формирования: {date}.\n\n" + body,
-            encoding="utf-8",
-        )
-        staged_pdf.replace(REPORT_PDF)
-    for lab, (source, text) in updated_sources.items():
-        source.write_text(text, encoding="utf-8")
-        manifest["reports"][lab] = {"sha256": {name: digest(source.with_name(name)) for name in ("report.md", "README-run.md")}}
-    manifest["combined_report"] = {
-        **validation,
-        "files": {path.as_posix(): {"sha256": digest(path)} for path in (REPORT_MARKDOWN, REPORT_PDF)},
-    }
     target = Path("artifacts/reports")
     target.mkdir(parents=True, exist_ok=True)
+    snapshot_hash = digest(args.snapshot / "corpus.bin") if (args.snapshot / "manifest.json").exists() else None
+    pipelines = [(p, m) for p, m in completed_runs("pipeline") if m.get("snapshot_sha256") == snapshot_hash]
+    benchmarks = [(p, m) for p, m in completed_runs("benchmark") if m.get("source_snapshot_sha256") == snapshot_hash]
+    manifest = {"date": date, "snapshot": str(args.snapshot), "snapshot_sha256": snapshot_hash, "reports": {}}
+    chapters = {}
+    for lab in LABS:
+        directory = Path("reports") / ("lab" + lab)
+        chapters[lab] = (directory / "report.md").read_text(encoding="utf-8").strip()
+        # Технические журналы хранятся отдельно от авторского текста.
+        results, complete = collect_results(args.snapshot, lab, pipelines, benchmarks, snapshot_hash)
+        (target / f"lab{lab}.md").write_text(results, encoding="utf-8")
+        manifest["complete_acceptance"] = complete
+        manifest["reports"][lab] = {"sha256": {name: digest(directory / name) for name in ("report.md", "README-run.md")}}
+    body = "\n\n".join("#" + chapter.replace("\n## ", "\n### ") for chapter in chapters.values())
+    with TemporaryDirectory(dir=REPORT_PDF.parent) as temporary:
+        staged_pdf = Path(temporary) / REPORT_PDF.name
+        validation = render_pdf(chapters, staged_pdf, person, date)
+        REPORT_MARKDOWN.write_text(
+            f"# {REPORT_TITLE}\n\nСтудент: {person['фио']}. Группа: {person['группа']}. Дата формирования: {date}.\n\n"
+            + body + "\n", encoding="utf-8")
+        staged_pdf.replace(REPORT_PDF)
+    manifest["combined_report"] = {
+        **validation,
+        "files": {path.as_posix(): {"sha256": digest(path)}
+                  for path in (REPORT_MARKDOWN, REPORT_PDF, *sorted(Path("reports/figures").glob("*.png")))},
+    }
     (target / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"{REPORT_PDF}: PDF проверен, страниц {validation['pages']}; {'приёмка подтверждена' if complete else 'НЕПОЛНАЯ ПРИЁМКА'}")
+    print(f"{REPORT_PDF}: {validation['pages']} стр., начала работ {validation['section_pages']}")
 
 
 if __name__ == "__main__":

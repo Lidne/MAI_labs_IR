@@ -22,4 +22,10 @@ def write_corpus(documents, destination):
 
 
 if __name__ == "__main__":
-    write_corpus(json.loads(Path("tests/fixtures/documents.json").read_text(encoding="utf-8")), "build/fixture")
+    destination = Path("build/fixture")
+    documents = json.loads(Path("tests/fixtures/documents.json").read_text(encoding="utf-8"))
+    write_corpus(documents, destination)
+    queries = json.loads(Path("tests/expected/queries.json").read_text(encoding="utf-8"))
+    with (destination / "queries.tsv").open("w", encoding="utf-8") as stream:
+        for query, ids in queries.items():
+            print(query, *ids, sep="\t", file=stream)

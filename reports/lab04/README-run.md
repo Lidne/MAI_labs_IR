@@ -6,7 +6,7 @@ Linux/WSL, C++17, Make, общая Python .venv с requirements.txt. Все ко
 make all
 printf 'connection\nconnections\nconnecting\n' | bin/ir_stem --profile stem-en-v1
 printf 'PATIENTS\nIL6\n' | bin/ir_stem --profile base-v1
-.venv/bin/python tests/test_stem_en.py
+make test-cpp
 make test
 make test-sanitize
 make pipeline SNAPSHOT=data/snapshots/S1

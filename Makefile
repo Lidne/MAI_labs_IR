@@ -45,15 +45,24 @@ $(BIN)/ir_search: src/lab08_search/main.cpp src/lab08_search/search.cpp $(READER
 fixtures:
 	$(PYTHON) tests/make_fixtures.py
 
-test: all fixtures
-	$(PYTHON) src/common/validate.py --suite all
+TEST_SOURCES = tests/cli.cpp tests/test_text.cpp tests/test_index.cpp tests/test_search.cpp
 
-test-core: all fixtures
-	$(PYTHON) src/common/validate.py --suite core
+$(BIN)/ir_tests: $(TEST_SOURCES) tests/cli.h | $(BIN)
+	$(CXX) $(CXXFLAGS) $(TEST_SOURCES) -o $@
 
-test-sanitize:
-	$(MAKE) all BIN=build/sanitize CXXFLAGS='-std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie'
-	IR_BIN=build/sanitize ASAN_OPTIONS=detect_leaks=1 $(PYTHON) src/common/validate.py --suite core --log artifacts/tests/sanitize.log
+.PHONY: test-cpp
+test-cpp: all fixtures $(BIN)/ir_tests
+	IR_BIN=$(BIN) $(BIN)/ir_tests
+
+test: all fixtures $(BIN)/ir_tests
+	IR_BIN=$(BIN) $(PYTHON) src/common/validate.py --suite all
+
+test-core: all fixtures $(BIN)/ir_tests
+	IR_BIN=$(BIN) $(PYTHON) src/common/validate.py --suite core
+
+test-sanitize: fixtures
+	$(MAKE) all build/sanitize/ir_tests BIN=build/sanitize CXXFLAGS='-std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie'
+	IR_BIN=build/sanitize ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 $(PYTHON) src/common/validate.py --suite core --log artifacts/tests/sanitize.log
 
 pipeline: all
 	$(PYTHON) src/common/pipeline.py --snapshot "$(SNAPSHOT)" --out "$(PIPELINE_OUT)"
