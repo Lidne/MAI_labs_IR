@@ -44,9 +44,14 @@ def checked_snapshot_files(snapshot):
     manifest = json.loads(manifest_bytes)
     declared = manifest.get("sha256")
     required = SNAPSHOT_FILES - {"exclusions.json", "source.sqlite.frozen.json"}
+    mongo = manifest.get("raw_storage") == "mongodb"
+    if mongo:
+        required = {"corpus.bin", "documents.jsonl", "rejections.jsonl", "exclusions.json"}
+        if manifest.get("raw_database") is not None or not isinstance(declared, dict) or set(declared) != required:
+            raise ValueError("некорректный набор файлов MongoDB")
     if not isinstance(declared, dict) or not required <= declared.keys() or not declared.keys() <= SNAPSHOT_FILES:
         raise ValueError("SHA-256 manifest разрешает только corpus.bin/documents.jsonl/rejections.jsonl/source.sqlite/exclusions.json")
-    if manifest.get("raw_database", "source.sqlite") != "source.sqlite":
+    if not mongo and manifest.get("raw_database", "source.sqlite") != "source.sqlite":
         raise ValueError("Недопустимое имя сырой БД в manifest")
     if manifest.get("exclusions") not in (None, "exclusions.json"):
         raise ValueError("Недопустимое имя exclusions в manifest")
@@ -87,9 +92,10 @@ def checked_snapshot_files(snapshot):
         header = stream.read(32)
     if len(header) != 32 or struct.unpack("<8sIIQQ", header) != (b"IRCORP01", 1, 32, count, 0):
         raise ValueError("Заголовок corpus.bin не соответствует manifest")
-    with (snapshot / "source.sqlite").open("rb") as stream:
-        if stream.read(16) != b"SQLite format 3\x00":
-            raise ValueError("source.sqlite не имеет заголовка SQLite")
+    if not mongo:
+        with (snapshot / "source.sqlite").open("rb") as stream:
+            if stream.read(16) != b"SQLite format 3\x00":
+                raise ValueError("source.sqlite не имеет заголовка SQLite")
     records["manifest.json"] = {"bytes": len(manifest_bytes), "sha256": hashlib.sha256(manifest_bytes).hexdigest()}
     return manifest, records, manifest_bytes
 
@@ -173,6 +179,14 @@ COPY — отдельный рабочий каталог, путь замени
 {caveat}
 Архив данных не размножается внутри семи кодовых ZIP. Данные и исходники передачи связаны версиями и SHA-256.
 Никакой публикации сервиса или отправки преподавателю эта упаковка не выполняет.
+""".encode("utf-8")
+    if manifest.get("raw_storage") == "mongodb":
+        readme = f"""# Экспорт MongoDB
+
+Распаковать в корень проекта. SHA-256 corpus.bin — {sha}.
+Для индексации выполнить make pipeline SNAPSHOT=data/snapshots/{snapshot.name}.
+HTML остаётся в исходной MongoDB. Архив содержит только снимок для вычислений.
+Для повторного экспорта использовать --mongo-config и --decisions по инструкции README.md.
 """.encode("utf-8")
     readme_name = "data/README-restore.md"
     expected[readme_name] = {"bytes": len(readme), "sha256": hashlib.sha256(readme).hexdigest()}

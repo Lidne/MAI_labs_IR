@@ -8,3 +8,14 @@
 | `site:frontiersin.org/journals/immunology "Newcastle disease virus"` | [Публикация 2018](https://www.frontiersin.org/journals/immunology/articles/10.3389/fimmu.2018.00366/full), [публикация 2020](https://www.frontiersin.org/journals/immunology/articles/10.3389/fimmu.2020.619829/full), [обзор 2025](https://www.frontiersin.org/journals/immunology/articles/10.3389/fimmu.2025.1614794/full), [публикация 2026](https://www.frontiersin.org/journals/immunology/articles/10.3389/fimmu.2026.1949497/full) | Найдены полнотекстовые страницы разных лет и типов. Совпадение названия вируса не уточняет конкретный эксперимент или исследовательский вопрос; потребность требует более точного запроса. |
 
 Количество результатов поисковика не используется как оценка ёмкости. Фактические URL-кандидаты корпуса отдельно перечислены по Sitemap namespace, тексты и типы проверяются роботами и адаптерами.
+
+## Дополнительная проверка 22 декабря 2026 года
+
+Выполнены ещё четыре запроса через Web Search. Публичных постоянных ссылок на сеансы выдачи инструмент не предоставил. Ниже приведены адреса самих результатов. Вместе с двумя проверками от 10 декабря получено шесть наблюдений. Точное сочетание слов проверено запросом о вирусе Ньюкасла.
+
+| Задача и запрос | Примеры результатов | Наблюдаемый недостаток |
+|---|---|---|
+| Словоформы `site:mdpi.com/1422-0067 "receptor" OR "receptors"` | [Сосудистые рецепторы](https://www.mdpi.com/1422-0067/27/3/1421/pdf?version=1769789456#page=18), [макрофаги](https://www.mdpi.com/1422-0067/20/3/503/pdf?version=1548326921#page=1), [журнал Receptors](https://www.mdpi.com/journal/receptors) | Среди совпадений оказался целый журнал за пределами запрошенного раздела. Первый PDF озаглавлен в выдаче «Type of the Paper (Article». |
+| Неоднозначное слово `site:frontiersin.org/journals/neuroscience/articles "expression"` | [4E-BP1](https://www.frontiersin.org/journals/neuroscience/articles/10.3389/fnins.2023.1257056/full), [гены при болезни Паркинсона](https://www.frontiersin.org/journals/neuroscience/articles/10.3389/fnins.2021.629156/full) | При поиске работ о выражении лица оба результата относятся к другому значению слова, молекулярной экспрессии. |
+| Редкое обозначение `site:mdpi.com/1422-0067 "TBC1D21"` | [Страница 1](https://www.mdpi.com/1422-0067/19/11/3292/pdf?version=1540290481#page=1), [страница 7](https://www.mdpi.com/1422-0067/19/11/3292/pdf?version=1540290481#page=7), [анализ транскриптома](https://www.mdpi.com/1422-0067/25/7/4131) | Разные страницы одной работы о Rap1 заняли отдельные позиции. |
+| Несколько условий `site:mdpi.com/1422-0067 "ferroptosis" "breast cancer"` | [Криоабляция](https://www.mdpi.com/1422-0067/27/8/3446), [систематический обзор](https://www.mdpi.com/1422-0067/26/20/9902), [модель TNBC](https://www.mdpi.com/1422-0067/23/10/5709) | Для поиска экспериментов на клетках приходится вручную отделять обзор и работы о системном ответе на процедуру. |

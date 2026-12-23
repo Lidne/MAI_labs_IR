@@ -235,14 +235,15 @@ bool build_index(const char* corpus, const char* output, const unsigned char* sh
                          "{\n  \"version\": 1,\n  \"snapshot_sha256\": \"%s\",\n  \"profile\": "
                          "\"%s\",\n  \"documents\": %llu,\n  \"terms\": %llu,\n  \"postings\": "
                          "%llu,\n  \"tokens\": %llu,\n  \"text_bytes\": %llu,\n  \"term_bytes\": "
-                         "%llu,\n  \"term_codepoints\": %llu,\n  \"initial_runs\": %u\n}\n",
+                         "%llu,\n  \"term_codepoints\": %llu,\n  \"initial_runs\": %u,\n  \"temporary_bytes\": %llu\n}\n",
                          hex, profile_name(profile), static_cast<unsigned long long>(documents),
                          static_cast<unsigned long long>(terms),
                          static_cast<unsigned long long>(postings_count),
                          static_cast<unsigned long long>(context.tokens),
                          static_cast<unsigned long long>(text_bytes),
                          static_cast<unsigned long long>(term_bytes),
-                         static_cast<unsigned long long>(term_chars), runs.initial_runs) > 0;
+                         static_cast<unsigned long long>(term_chars), runs.initial_runs,
+                         static_cast<unsigned long long>(runs.temporary_bytes)) > 0;
             if (fclose(manifest)) {
                 ok = fail(e, 3, "Ошибка закрытия manifest");
             }

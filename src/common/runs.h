@@ -18,6 +18,7 @@ struct RunBuilder {
     DocIdArray runs;
     uint32_t next_id;
     uint32_t initial_runs;
+    uint64_t temporary_bytes;
 };
 struct RunCursor {
     FILE* file;

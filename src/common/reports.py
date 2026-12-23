@@ -178,15 +178,15 @@ def collect_results(snapshot, lab, pipelines, benchmarks, snapshot_hash):
                     raise ValueError("SHA-256 скриншота не совпадает с manifest")
             lines.extend([f"Обе страницы проверены в Chrome. Снимок выдачи относится к {image_metadata.get('documents')} статьям, запрос «{image_metadata.get('query')}», найдено {image_metadata.get('total')} документов.", "",
                           f"![Начальная страница поиска]({home.as_posix()})", "",
-                          f"![Страница выдачи по пилотному снимку]({results.as_posix()})", ""])
+                          f"![Страница выдачи]({results.as_posix()})", ""])
         else:
             lines.extend(["PNG-скриншоты браузерных страниц отсутствуют; приёмка этого артефакта не подтверждена.", ""])
     if lab in ("04", "08"):
-        score_path = Path("artifacts/quality") / snapshot.name / "scores-agent-pilot.json"
+        score_path = Path("artifacts/quality") / snapshot.name / ("scores-agent.json" if full else "scores-agent-pilot.json")
         if score_path.is_file():
             scores = json.loads(score_path.read_text(encoding="utf-8"))
             if not snapshot_hash or scores["snapshot_sha256"] == snapshot_hash:
-                labels_path = score_path.with_name("labels-agent-pilot.json")
+                labels_path = score_path.with_name("labels-agent.json" if full else "labels-agent-pilot.json")
                 if digest(labels_path) != scores["labels_sha256"]:
                     raise ValueError("Разметка изменилась после расчёта P@5")
                 labels = json.loads(labels_path.read_text(encoding="utf-8"))
@@ -194,7 +194,7 @@ def collect_results(snapshot, lab, pipelines, benchmarks, snapshot_hash):
                 if not (Path("docs/specs") / quality_doc).is_file():
                     quality_doc = "quality.md"
                 selected_profile = scores.get("profiles", ("base-v1", "stem-ru-v1"))[1]
-                lines.extend(["### Пилотная оценка агентом", "", f"Источник `{score_path}`; assessor: {scores.get('assessor')}; full_corpus={scores.get('full_corpus')}. Это не человеческая разметка и не итоговая оценка курса. {len(labels['labels'])} пар размечены по замороженным текстам, со ссылками на абзацы; подробные обоснования и пограничные случаи: docs/specs/{quality_doc}.", "",
+                lines.extend(["### Предварительная оценка агентом", "", f"Источник `{score_path}`; assessor: {scores.get('assessor')}; full_corpus={scores.get('full_corpus')}. Это не человеческая разметка и не итоговая оценка курса. {len(labels['labels'])} пар размечены по материалам снимка; подробные обоснования и пограничные случаи: docs/specs/{quality_doc}.", "",
                               "| Запрос | Найдено base | Найдено stem | P@5 base | P@5 stem |", "|---|---|---|---|---|"])
                 for row in scores["queries"]:
                     base, stem = row["base-v1"], row[selected_profile]
@@ -238,8 +238,6 @@ def render_section(body):
         elif block.startswith("!["):
             caption, image = re.fullmatch(r"!\[(.+)\]\((figures/[\w.-]+)\)", block).groups()
             options = "height=90mm"
-            if image == "figures/biomed-home.png":
-                options = "trim=0 460bp 0 0,clip"
             lines.append(r"\begin{center}\includegraphics[width=\linewidth," + options + r",keepaspectratio]{../reports/"
                          + image + r"}\par\small " + tex(caption) + r"\end{center}")
         else:

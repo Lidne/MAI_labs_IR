@@ -25,6 +25,29 @@ def metadata(source, kind="Article"):
 
 
 class BiomedDataTests(unittest.TestCase):
+    def test_direct_mongo_export(self):
+        import hashlib
+        from unittest.mock import patch
+        from export import export
+
+        row = dict(url="https://www.mdpi.com/1422-0067/1/1/1", source="mdpi", crawled_at=1,
+                   raw_bytes_size=120, html_size=120, content_sha256="0" * 64)
+        result = dict(title="Title", text="Title\nCell", word_count=1, doi="10.3390/test",
+                      language="en", text_sha256=hashlib.sha256(b"Cell").hexdigest())
+        with tempfile.TemporaryDirectory() as tmp, patch("mongo_snapshot.accepted_documents",
+                                                        return_value=[(row, result)]):
+            target = Path(tmp) / "snapshot"
+            manifest = export(None, target, minimum_words=1, mongo_config="mongo", decisions=True)
+            self.assertEqual(manifest["raw_storage"], "mongodb")
+            self.assertFalse((target / "source.sqlite").exists())
+            self.assertEqual(manifest["text_bytes"], 10)
+            self.assertEqual(json.loads((target / "documents.jsonl").read_text())["raw_html_bytes"], 120)
+            self.assertFalse(manifest["full_corpus"])
+            with self.assertRaises(ValueError):
+                export(None, target, mongo_config="mongo", decisions=True)
+            with self.assertRaises(ValueError):
+                export(None, Path(tmp) / "empty", require_full=True, mongo_config="mongo", decisions=True)
+
     def test_mdpi_top_sections_no_double_count_and_no_service_or_figure_text(self):
         raw = metadata("mdpi") + '<article><div id="abstract">ABSTRACT</div><section id="sec1"><h2>1. Introduction</h2><p>Cell proteins are well-<em>known</em>.</p><section id="sec1a"><h3>1.1. Mechanism</h3><p>Genes regulate tissues.</p></section><figure>FIGURE</figure><table>TABLE</table><div class="html-caption">CAPTION</div></section><section id="sec2"><h2>2. Funding</h2>SERVICE</section></article>'
         result = extract_biomed(raw, "mdpi")

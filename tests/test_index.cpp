@@ -76,6 +76,9 @@ static void multirun() {
     CHECK(pos != string::npos);
     auto colon = manifest.find(':', pos);
     CHECK(colon != string::npos && std::stoi(manifest.substr(colon + 1)) > 1);
+    pos = manifest.find("\"temporary_bytes\"");
+    CHECK(pos != string::npos);
+    CHECK(std::stoull(manifest.substr(manifest.find(':', pos) + 1)) > 0);
     CHECK(read_index("small") == expected);
     for (auto name : {"dict.bin", "postings.bin", "docs.bin"})
         CHECK(read_file(fs::path("small") / name) == read_file(fs::path("large") / name));

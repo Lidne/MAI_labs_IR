@@ -47,8 +47,28 @@ def qualify(raw_html, source, url, rules, minimum_words, extraction_version=EXTR
     return result, reason, doi
 
 
+def write_record(binary, metadata, doc_id, row, result, html_size):
+    fields = [result["title"], row["url"], row["source"], result["text"]]
+    encoded = [field.encode("utf-8") for field in fields]
+    if any(len(field) > 0xffffffff for field in encoded[:3]):
+        raise ValueError("поле корпуса превышает u32")
+    binary.write(struct.pack("<IIIIQ", doc_id, *(len(field) for field in encoded)))
+    binary.write(b"".join(encoded))
+    metadata.write(json.dumps({"doc_id": doc_id, "url": row["url"], "title": result["title"],
+        "source": row["source"], "word_count": result["word_count"], "text_bytes": len(encoded[3]),
+        "published_at_raw": result.get("published_at_raw"),
+        "author_raw": result.get("author_raw"),
+        "doi": result.get("doi"), "journal": result.get("journal"),
+        "article_type": result.get("article_type"), "language": result.get("language"),
+        "raw_html_bytes": html_size, "raw_bytes_size": row["raw_bytes_size"],
+        "content_sha256": row["content_sha256"], "text_sha256": result["text_sha256"],
+        "crawled_at": row["crawled_at"]}, ensure_ascii=False) + "\n")
+
+
 def export(database, destination, minimum_words=2000, require_full=False, exclusions=None, freeze_raw=False,
-           extraction_version=EXTRACTION_VERSION, *, mongo_config=None, supplement=None):
+           extraction_version=EXTRACTION_VERSION, *, mongo_config=None, supplement=None, decisions=False):
+    if decisions and (not mongo_config or freeze_raw or supplement):
+        raise ValueError("--decisions требует --mongo-config")
     destination = Path(destination)
     if destination.exists():
         raise ValueError("готовый снимок не перезаписывается: " + str(destination))
@@ -60,6 +80,28 @@ def export(database, destination, minimum_words=2000, require_full=False, exclus
     destination.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=destination.name + ".tmp-", dir=destination.parent))
     (staging / "exclusions.json").write_bytes(exclusion_bytes)
+    if decisions:
+        from mongo_snapshot import accepted_documents
+        rejected, sources = Counter(), Counter()
+        lengths = []
+        raw = http = size = 0
+        with (staging / "corpus.bin").open("wb") as binary, (staging / "documents.jsonl").open("w", encoding="utf-8") as metadata, (staging / "rejections.jsonl").open("w", encoding="utf-8") as audit:
+            binary.write(bytes(32))
+            rows = accepted_documents(mongo_config, extraction_version, minimum_words, exclusion_rules, audit, rejected)
+            for number, (row, result) in enumerate(rows, 1):
+                write_record(binary, metadata, number, row, result, row["html_size"])
+                sources[row["source"]] += 1
+                raw += row["html_size"]
+                http += row["raw_bytes_size"]
+                size += len(result["text"].encode())
+                lengths.append(result["word_count"])
+            binary.seek(0)
+            binary.write(struct.pack("<8sIIQQ", b"IRCORP01", 1, 32, len(lengths), 0))
+        full = 30000 <= len(lengths) <= 50000 and minimum_words >= 2000 and len(sources) == 2
+        if not lengths or (require_full and not full):
+            raise ValueError("недостаточный корпус MongoDB")
+        return publish(staging, destination, extraction_version, True, len(lengths), sources, minimum_words,
+                       full, rejected, raw, http, size, lengths, mongo_config, None, 0, True)
     frozen = None
     snapshot = None
     try:
@@ -141,53 +183,13 @@ def export(database, destination, minimum_words=2000, require_full=False, exclus
             selected = snapshot.execute(f"SELECT documents.*,accepted.extracted FROM documents JOIN accepted USING(url) ORDER BY {url_order}")
             for doc_id, row in enumerate(selected, 1):
                 result = json.loads(row["extracted"])
-                fields = [result["title"], row["url"], row["source"], result["text"]]
-                encoded = [field.encode("utf-8") for field in fields]
-                if any(len(field) > 0xffffffff for field in encoded[:3]):
-                    raise ValueError("поле корпуса превышает u32")
-                binary.write(struct.pack("<IIIIQ", doc_id, *(len(field) for field in encoded)))
-                binary.write(b"".join(encoded))
-                metadata.write(json.dumps({"doc_id": doc_id, "url": row["url"], "title": result["title"],
-                    "source": row["source"], "word_count": result["word_count"], "text_bytes": len(encoded[3]),
-                    "published_at_raw": result.get("published_at_raw"),
-                    "author_raw": result.get("author_raw"),
-                    "doi": result.get("doi"), "journal": result.get("journal"),
-                    "article_type": result.get("article_type"), "language": result.get("language"),
-                    "raw_html_bytes": len(row["raw_html"].encode("utf-8")), "raw_bytes_size": row["raw_bytes_size"],
-                    "content_sha256": row["content_sha256"], "text_sha256": result["text_sha256"],
-                    "crawled_at": row["crawled_at"]}, ensure_ascii=False) + "\n")
+                html_size = len(row["raw_html"].encode("utf-8"))
+                write_record(binary, metadata, doc_id, row, result, html_size)
         snapshot.commit()
         snapshot.close()
-        with (staging / "corpus.bin").open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        manifest = {"version": 1, "extraction_version": extraction_version,
-            "topic": "Биология, молекулярные науки и биомедицина" if is_biomed else "Исследование космоса: космические аппараты, миссии и астрономические открытия",
-            "language": "en" if is_biomed else "ru", "stem_profile": "stem-en-v1" if is_biomed else "stem-ru-v1",
-            "created_at": int(time.time()), "document_count": accepted_count, "sources": dict(source_counts),
-            "snapshot_sha256": digest, "minimum_body_words": minimum_words,
-            "full_corpus": full_corpus,
-            "rejections": dict(rejected), "raw_html_bytes": raw_bytes, "http_body_bytes": http_bytes,
-            "text_bytes": text_bytes, "mean_raw_html_bytes": raw_bytes / accepted_count,
-            "mean_text_bytes": text_bytes / accepted_count, "body_words": {"min": min(lengths),
-                "median": statistics.median(lengths), "max": max(lengths), "mean": statistics.mean(lengths)},
-            "raw_database": "source.sqlite", "exclusions": "exclusions.json",
-            "raw_storage": "mongo_to_sqlite" if mongo_config else "frozen_hardlink" if frozen else "sqlite_backup",
-            "restore": "Экспортировать source.sqlite тем же export.py с --min-words из manifest и --exclusions exclusions.json; сетевой доступ не нужен"}
-        if synthetic_count:
-            manifest["synthetic_document_count"] = synthetic_count
-            manifest["original_document_count"] = accepted_count - synthetic_count
-        manifest["sha256"] = {}
-        for name in ("corpus.bin", "documents.jsonl", "rejections.jsonl", "source.sqlite", "exclusions.json"):
-            with (staging / name).open("rb") as stream:
-                manifest["sha256"][name] = hashlib.file_digest(stream, "sha256").hexdigest()
-        if frozen:
-            marker = frozen.publish(manifest["sha256"]["source.sqlite"], digest)
-            manifest["sha256"][marker.name] = hashlib.sha256(marker.read_bytes()).hexdigest()
-        (staging / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        staging.rename(destination)
-        if frozen:
-            frozen.close()
-        return manifest
+        return publish(staging, destination, extraction_version, is_biomed, accepted_count, source_counts,
+                       minimum_words, full_corpus, rejected, raw_bytes, http_bytes, text_bytes, lengths,
+                       mongo_config, frozen, synthetic_count, False)
     except Exception:
         snapshot.close()
         # Preserve the raw database and rejection audit on failed export for diagnosis.
@@ -197,9 +199,51 @@ def export(database, destination, minimum_words=2000, require_full=False, exclus
         raise
 
 
+def publish(staging, destination, extraction_version, is_biomed, accepted_count, source_counts,
+                       minimum_words, full_corpus, rejected, raw_bytes, http_bytes, text_bytes, lengths,
+                       mongo_config, frozen, synthetic_count, decisions):
+    with (staging / "corpus.bin").open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    manifest = {"version": 1, "extraction_version": extraction_version,
+        "topic": "Биология, молекулярные науки и биомедицина" if is_biomed else "Исследование космоса: космические аппараты, миссии и астрономические открытия",
+        "language": "en" if is_biomed else "ru", "stem_profile": "stem-en-v1" if is_biomed else "stem-ru-v1",
+        "created_at": int(time.time()), "document_count": accepted_count, "sources": dict(source_counts),
+        "snapshot_sha256": digest, "minimum_body_words": minimum_words,
+        "full_corpus": full_corpus,
+        "rejections": dict(rejected), "raw_html_bytes": raw_bytes, "http_body_bytes": http_bytes,
+        "text_bytes": text_bytes, "mean_raw_html_bytes": raw_bytes / accepted_count,
+        "mean_text_bytes": text_bytes / accepted_count, "body_words": {"min": min(lengths),
+            "median": statistics.median(lengths), "max": max(lengths), "mean": statistics.mean(lengths)},
+        "raw_database": "source.sqlite", "exclusions": "exclusions.json",
+        "raw_storage": "mongo_to_sqlite" if mongo_config else "frozen_hardlink" if frozen else "sqlite_backup",
+        "restore": "Экспортировать source.sqlite тем же export.py с --min-words из manifest и --exclusions exclusions.json; сетевой доступ не нужен"}
+    files = ["corpus.bin", "documents.jsonl", "rejections.jsonl", "exclusions.json"]
+    if decisions:
+        manifest.update(raw_storage="mongodb", raw_database=None,
+                        restore="Повторить экспорт --mongo-config с --decisions из неизменённой MongoDB")
+    else:
+        files.append("source.sqlite")
+    if synthetic_count:
+        manifest["synthetic_document_count"] = synthetic_count
+        manifest["original_document_count"] = accepted_count - synthetic_count
+    manifest["sha256"] = {}
+    for name in files:
+        with (staging / name).open("rb") as stream:
+            manifest["sha256"][name] = hashlib.file_digest(stream, "sha256").hexdigest()
+    if frozen:
+        marker = frozen.publish(manifest["sha256"]["source.sqlite"], digest)
+        manifest["sha256"][marker.name] = hashlib.sha256(marker.read_bytes()).hexdigest()
+    (staging / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    staging.rename(destination)
+    if frozen:
+        frozen.close()
+    return manifest
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
+    parser.add_argument("--decisions", action="store_true", help="читать решения MongoDB без копии HTML")
     source.add_argument("--db")
     source.add_argument("--mongo-config", help="YAML робота с MongoDB")
     parser.add_argument("--out", required=True)
@@ -213,7 +257,7 @@ def main():
         if args.mongo_config and args.freeze_raw:
             parser.error("--freeze-raw поддерживает только SQLite")
         print(json.dumps(export(args.db, args.out, args.min_words, args.require_full, args.exclusions, args.freeze_raw,
-                                args.extraction_version, mongo_config=args.mongo_config), ensure_ascii=False, indent=2))
+                                args.extraction_version, mongo_config=args.mongo_config, decisions=args.decisions), ensure_ascii=False, indent=2))
         return 0
     except (OSError, ValueError, sqlite3.Error, PyMongoError, UnicodeError) as error:
         print("Ошибка экспорта: " + str(error), file=sys.stderr)

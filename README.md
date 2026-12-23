@@ -2,7 +2,7 @@
 
 ЛР01,02,03,04 (стемминг),05,07,08. Ядро C++17 без STL, собственные форматы и алгоритмы. Python используется для робота, извлечения, экспорта, веба, графиков и оформления результатов.
 
-Реализация и приёмка учитываются отдельно. Полный корпус30–50тыс. пригодных длинных статей пока не получен; текущие снимки — пилот. Подробное состояние: [docs/specs/README.md](docs/specs/README.md), [реестр задач](docs/specs/tasks.md).
+Готовый снимок `data/snapshots/biomed-full` содержит 31 000 статей MDPI и Frontiers. [Состояние корпуса](docs/specs/biomed-state.md), [эксперименты](docs/specs/biomed-full-results.md), [ручная оценка](docs/specs/quality-biomed-full.md).
 
 ## Среда и сборка
 
@@ -24,18 +24,12 @@ make test-sanitize
 
 ## Корпус и воспроизведение
 
+Сырые страницы, очередь и решения хранятся в MongoDB ir_biomed. Готовый снимок не перезаписывается. Для повторного запуска используйте новые каталоги результатов.
+
 ```sh
-.venv/bin/python src/lab02_crawler/main.py config/crawler.yaml
-.venv/bin/python src/lab01_corpus/export.py --db data/crawl.sqlite --out data/snapshots/S1 --require-full
-make pipeline SNAPSHOT=data/snapshots/S1
-make benchmark SNAPSHOT=data/snapshots/S1
+make pipeline SNAPSHOT=data/snapshots/biomed-full PIPELINE_OUT=artifacts/pipeline-repeat
+make benchmark SNAPSHOT=data/snapshots/biomed-full BENCHMARK_OUT=artifacts/benchmark-repeat
 ```
-
-Перед большим обходом нужны проверки [источников](docs/space-corpus-sources.md), robots, представительного пилота, ёмкости и свободного диска. Уникальность выбранной темы пользователь подтвердил. Если источники не дают требуемого количества статей от2000 буквенных слов в теле, большой обход не считается разрешённым по контрольному этапу плана. Запущенный робот сохраняет SQLite-очередь; остановка SIGTERM/SIGINT и повтор той же команды продолжают состояние. Не запускать два экземпляра для одной БД. Состояние процессов и точные команды — [runs.md](docs/specs/runs.md).
-
-Снимок содержит `corpus.bin`, `documents.jsonl`, `manifest.json` и согласованную сырую БД `source.sqlite`. Для восстановления без сети повторить экспорт сохранённой БД с тем же порогом. Готовый снимок не перезаписывается. Конвейер проверяет SHA-256 и создаёт новые результаты в `artifacts/pipeline/<digest>/`; повторные прогоны задаются `PIPELINE_OUT=artifacts/другое-имя`. Замеры аналогично используют `BENCHMARK_OUT`.
-
-Политика ручных исключений сохраняется в снимке как `exclusions.json` с SHA-256. При восстановлении явно передать `--exclusions data/snapshots/S1/exclusions.json`, чтобы изменения текущего конфига не изменили старый корпус. Ранее проверенный пилотный снимок — `data/snapshots/pilot-stratified`: 19 статей, три источника; это пилот. Его данные не включаются повторно в каждый лабораторный ZIP.
 
 ## Малый локальный запуск
 
@@ -56,12 +50,12 @@ make pipeline SNAPSHOT=build/fixture
 ## Отчёты и архивы
 
 ```sh
-make reports SNAPSHOT=data/snapshots/biomed-tested
+make reports SNAPSHOT=data/snapshots/biomed-full
 make package
 make package SNAPSHOT=data/snapshots/S1
 ```
 
-Единый отчёт по ЛР 01, 02, 03, 04, 05, 07 и 08 находится в `reports/Отчет по лабораторным курса инф. поиск.pdf`. Рядом лежит сводный Markdown. Разделы для пересборки и инструкции хранятся в `reports/labXX/`, архивы исходников — в `artifacts/packages/`. PDF передаётся один раз отдельно от архивов. В ЛР 01 и 02 приведены данные MongoDB по 31 000 принятых статей MDPI и Frontiers. Измерения ЛР 03–05, 07 и 08 относятся к пилоту из 201 статьи. Подробности и запрос для проверки приведены в [аудите корпуса](docs/specs/biomed-state.md).
+Единый отчёт по ЛР 01, 02, 03, 04, 05, 07 и 08 находится в `reports/Отчет по лабораторным курса инф. поиск.pdf`. Рядом лежит сводный Markdown. Разделы для пересборки и инструкции хранятся в `reports/labXX/`, архивы исходников — в `artifacts/packages/`. PDF передаётся один раз отдельно от архивов. В ЛР 01 и 02 приведены данные MongoDB по 31 000 принятых статей MDPI и Frontiers. В остальных работах используется тот же корпус. Подробности и запрос для проверки приведены в [аудите корпуса](docs/specs/biomed-state.md).
 
 ## Локальная MongoDB и сбор 31 000 HTML-статей
 
@@ -75,33 +69,21 @@ docker compose up -d --wait
 
 Следующие команды выполняются в Ubuntu WSL, где создана общая `.venv`. Из другой WSL-среды можно перейти командой `wsl.exe -d Ubuntu --cd /mnt/c/Users/george/Projects/MaiLabs/MAI_labs_IR`.
 
-Перед окончательным переносом остановите сборщик SQLite через Ctrl+C в его терминале, чтобы перенести и последние записи. Импорт читает SQLite согласованно, сохраняет исходные HTML, очередь, ссылки после перенаправлений и журнал событий, заново рассчитывает отбор и пишет очищенный текст и метаданные в `collection_decisions.extracted`. Основной HTML лежит в `documents.raw_html`. Импорт принимает пустую целевую базу. После прерванного импорта можно указать другое пустое имя базы в копии YAML, сохранив предыдущие данные для диагностики.
+Для собранной базы достаточно проверить состояние командой `make status-biomed`. Повторная загрузка не нужна.
 
-```bash
-.venv/bin/python -m pip install -r requirements-lock.txt
-make migrate-biomed
-make status-biomed
-```
-
-После `status: ready` продолжите сбор. `make prepare-biomed` отдельно готовит очередь в MongoDB без HTTP. Если очередь уже импортирована, для её продолжения достаточно вызвать сборщик напрямую.
-
-```bash
-mkdir -p artifacts/corpus
-set -o pipefail
-.venv/bin/python src/lab01_corpus/biomed_collect.py --config config/crawler-biomed-mongo.yaml 2>&1 | tee -a artifacts/corpus/biomed-collection.log
-```
+### Только для нового сбора
 
 С чистой базой `make collect-biomed` формирует очередь из списков Sitemap и запускает сбор. Успешный итог `status: complete` означает ровно 31 000 уникальных пригодных статей от двух издателей. Для прогресса во втором терминале используйте `make status-biomed`. Перезапуск возобновляет очередь MongoDB. Для собственной локальной настройки адреса доступна переменная `MONGO_URI`; имя базы задаётся в `config/crawler-biomed-mongo.yaml`.
 
-После успешного сбора создайте снимок и результаты:
+### Экспорт в новый каталог и расчёты
+
+Если biomed-full уже существует, используйте готовый снимок. Для нового экспорта нужен свободный путь.
 
 ```sh
-.venv/bin/python src/lab01_corpus/export.py --mongo-config config/crawler-biomed-mongo.yaml --exclusions data/raw/ir_biomed.mongo.export-exclusions.json --out data/snapshots/biomed-full --require-full
+.venv/bin/python src/lab01_corpus/export.py --mongo-config config/crawler-biomed-mongo.yaml --decisions --exclusions data/raw/ir_biomed.mongo.export-exclusions.json --out data/snapshots/biomed-full --require-full
 make pipeline SNAPSHOT=data/snapshots/biomed-full
 make reports SNAPSHOT=data/snapshots/biomed-full
 make package SNAPSHOT=data/snapshots/biomed-full
 ```
 
-Экспорт из MongoDB выполняется при остановленном писателе. В каталоге снимка появится переносимый `source.sqlite`, поэтому для последующей индексации и восстановления не нужен запущенный сервер. Файл исключений из результата сборщика сохраняет решения о дублях. Заложите место под копию сырых HTML в снимке и под архив. Для старых снимков с `extraction_version=biomed-html-v5` при повторном экспорте из SQLite укажите `--extraction-version biomed-html-v5`.
-
-Опция `SNAPSHOT` у упаковки добавляет один общий архив данных с manifest, сырым SQLite и точной политикой исключений. Эти данные не копируются в семь кодовых ZIP. Готовый архив данных проверяется и переиспользуется без перезаписи; в имени и manifest различаются пилот и полный корпус. Для текущего проверенного пилота можно передать `SNAPSHOT=data/snapshots/pilot-stratified`.
+Экспорт при остановленном писателе читает согласованное состояние MongoDB. Снимок содержит корпус, метаданные документов, журнал отклонений, исключения и manifest с SHA-256. HTML остаётся в MongoDB. Архив данных не заменяет резервную копию БД.

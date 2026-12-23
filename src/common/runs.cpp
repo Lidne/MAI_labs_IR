@@ -61,6 +61,14 @@ void run_close(RunCursor* c) {
     release(&c->term);
     *c = {};
 }
+static bool count_run_bytes(RunBuilder* b, FILE* f, Error* e) {
+    long bytes = ftell(f);
+    if (bytes < 0 || static_cast<uint64_t>(bytes) > UINT64_MAX - b->temporary_bytes) {
+        return fail(e, 3, "Ошибка подсчёта объёма временных файлов");
+    }
+    b->temporary_bytes += static_cast<uint64_t>(bytes);
+    return true;
+}
 static bool flush(RunBuilder* b, Error* e) {
     if (!b->size) {
         return true;
@@ -100,6 +108,7 @@ static bool flush(RunBuilder* b, Error* e) {
             ok = put(f, {b->arena.data + record.offset, record.bytes}, record.value, e);
         }
     }
+    ok = ok && count_run_bytes(b, f, e);
     if (fclose(f) && ok) {
         ok = fail(e, 3, "Ошибка закрытия run");
     }
@@ -180,6 +189,7 @@ static bool merge_runs(RunBuilder* b, uint32_t a, uint32_t c, uint32_t out, Erro
                  run_next(chosen, e);
         }
     }
+    ok = ok && count_run_bytes(b, f, e);
     if (f && fclose(f) && ok) {
         ok = fail(e, 3, "Ошибка закрытия слияния");
     }
