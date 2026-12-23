@@ -2,6 +2,8 @@
 #define IR_INDEX_H
 #include "../common/core.h"
 namespace ir {
+bool build_index(const char* corpus, const char* output, const unsigned char* sha, int profile,
+                 uint64_t budget, Error* error);
 struct IndexReader { void* state; uint32_t document_count; int profile; };
 bool index_open(IndexReader* reader, const char* directory, Error* error);
 void index_close(IndexReader* reader);

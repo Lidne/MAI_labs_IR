@@ -15,7 +15,7 @@ import time
 import unittest
 import yaml
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 CLI = ROOT / "src/lab02_crawler/main.py"
 
 

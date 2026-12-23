@@ -1,13 +1,12 @@
-#include "cli.h"
+#include "unit.h"
+#include "lab05_zipf/frequencies.h"
+#include "lab08_search/search.h"
 
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
-#include <sys/wait.h>
-#include <unistd.h>
 
 const fs::path root = fs::current_path();
-static const fs::path bin = fs::absolute(getenv("IR_BIN") ? getenv("IR_BIN") : "bin");
 static int total, failures;
 
 string read_file(const fs::path &path) {
@@ -22,37 +21,6 @@ void write_file(const fs::path &path, const string &bytes) {
     out.open(path, std::ios::binary);
     out << bytes;
     out.close();
-}
-
-// Separate files avoid pipe deadlocks with large stdin and token dumps.
-string run(vector<string> args, const string &input, int expected) {
-    write_file("stdin", input);
-    if (args.front() != "sha256sum") args.front() = (bin / args.front()).string();
-    vector<char *> argv;
-    for (auto &arg : args) argv.push_back(arg.data());
-    argv.push_back(nullptr);
-    pid_t pid = fork();
-    CHECK(pid >= 0);
-    if (!pid) {
-        if (!freopen("stdin", "rb", stdin) || !freopen("stdout", "wb", stdout) ||
-            !freopen("stderr", "wb", stderr)) _exit(126);
-        alarm(60);
-        execvp(argv[0], argv.data());
-        _exit(127);
-    }
-    int status;
-    CHECK(waitpid(pid, &status, 0) == pid);
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != expected) {
-        string detail = WIFEXITED(status) ? "exit " + to_string(WEXITSTATUS(status))
-                                         : "signal " + to_string(WTERMSIG(status));
-        throw std::runtime_error(args.front() + " " + detail + ", expected " +
-                                 to_string(expected) + "\n" + read_file("stderr"));
-    }
-    return read_file("stdout");
-}
-
-string sha256(const fs::path &path) {
-    return run({"sha256sum", path.string()}).substr(0, 64);
 }
 
 string little(uint64_t value, unsigned size) {
@@ -80,14 +48,48 @@ void fixture() {
     fs::copy_file(root / "build/fixture/corpus.bin", "corpus.bin");
 }
 
-vector<string> index_args(string name, string profile, int memory) {
-    return {"ir_index", "--corpus", "corpus.bin", "--snapshot-sha", sha256("corpus.bin"),
-            "--profile", profile, "--memory-mib", to_string(memory), "--out", name};
+bool valid_index(const char *name, ir::Error &error) {
+    ir::IndexReader reader{};
+    if (!ir::index_open(&reader, name, &error)) return false;
+    bool valid = ir::index_verify(&reader, &error);
+    ir::index_close(&reader);
+    return valid;
 }
 
-void build_index(string name, string profile, int memory) {
-    run(index_args(name, profile, memory));
-    run({"ir_inspect", "--index", name, "--verify"});
+void build_index(const char *name, int profile, int memory) {
+    const unsigned char snapshot[32] = {1}; // Synthetic ID for temporary test files.
+    ir::Error error{};
+    if (!ir::build_index("corpus.bin", name, snapshot, profile, memory * 1024ULL * 1024, &error)
+        || !valid_index(name, error))
+        throw std::runtime_error(error.message);
+}
+
+string frequencies(int memory, int status) {
+    ir::Error error{};
+    bool ok = ir::frequencies("corpus.bin", "freq.tsv", memory * 1024ULL * 1024, &error);
+    CHECK(ok == (status == 0) && error.code == status);
+    return ok ? read_file("freq.tsv") : "";
+}
+
+void search(const char *index, const vector<Query> &cases) {
+    CHECK(!cases.empty());
+    ir::IndexReader reader{};
+    ir::Error error{};
+    CHECK(ir::index_open(&reader, index, &error));
+    for (const auto &q : cases) {
+        ir::DocIdArray ids{};
+        error = {};
+        bool ok = ir::search(&reader, slice(q.text), &ids, &error);
+        bool match = q.error ? !ok && error.code == 2 : ok && ids.size == q.ids.size();
+        for (size_t i = 0; ok && match && i < ids.size; ++i)
+            match = ids.data[i] == static_cast<uint32_t>(q.ids[i]);
+        ir::release(&ids);
+        if (!match) {
+            ir::index_close(&reader);
+            throw std::runtime_error("Unexpected result for " + q.text.substr(0, 100) + " " + error.message);
+        }
+    }
+    ir::index_close(&reader);
 }
 
 void scenario(const char *name, Test test) {
@@ -107,7 +109,9 @@ void scenario(const char *name, Test test) {
 }
 
 int main() {
-    text_tests();
+    tokenization_tests();
+    stemming_tests();
+    zipf_tests();
     index_tests();
     search_tests();
     std::cout << total << " C++ scenarios, " << failures << " failed\n";

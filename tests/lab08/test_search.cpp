@@ -1,39 +1,6 @@
-#include "cli.h"
+#include "unit.h"
 
 #include <random>
-
-static void check_block(std::istringstream &out, int number, const Query &query, size_t total) {
-    string line;
-    CHECK(std::getline(out, line) && line == "BEGIN\t" + to_string(number));
-    CHECK(std::getline(out, line));
-    if (query.error) {
-        CHECK(line.rfind("ERROR\t", 0) == 0);
-    } else {
-        CHECK(line == "OK\t" + to_string(total));
-        for (int id : query.ids) {
-            CHECK(std::getline(out, line));
-            CHECK(line.rfind("DOC\t" + to_string(id) + "\t", 0) == 0);
-        }
-    }
-    CHECK(std::getline(out, line) && line == "END");
-}
-
-void search(const string &index, const vector<Query> &cases, bool final_newline) {
-    string input;
-    for (const auto &q : cases) input += q.text + "\n";
-    CHECK(!cases.empty());
-    if (!final_newline) input.pop_back();
-    std::istringstream out(run({"ir_search", "--index", index}, input));
-    int number = 0;
-    for (const auto &q : cases) {
-        try {
-            check_block(out, ++number, q, q.ids.size());
-        } catch (const std::exception &e) {
-            throw std::runtime_error(q.text.substr(0, 100) + " " + e.what());
-        }
-    }
-    CHECK(out.peek() == EOF);
-}
 
 static void golden() {
     fixture();
@@ -62,7 +29,7 @@ static void golden() {
     for (const auto &q : errors) cases.push_back({q, {}, true});
     cases.push_back({"руки", {3, 4}});
     search("index", cases);
-    search("index", {{"  руки\t&& !ноги\r", {4}}, {"институт", {2, 5}}}, false);
+    search("index", {{"  руки\t&& !ноги\r", {4}}, {"институт", {2, 5}}});
 }
 
 // Each bit represents one of the six fixture documents, including the empty one.
@@ -97,33 +64,17 @@ static void random_queries() {
             if (expr.mask & (1u << bit)) query.ids.push_back(bit + 1);
         cases.push_back(query);
     }
-    search("index", cases, false);
+    search("index", cases);
 }
 
 static void normalization() {
     corpus({{"РУКИ ЁЛКА", "машинами"}});
-    build_index("stem", "stem-ru-v1");
+    build_index("stem", ir::STEM_RU);
     search("stem", {{"рука", {1}}, {"елки", {1}}, {"машина", {1}}});
-}
-
-static void pages() {
-    vector<Document> docs;
-    for (int i = 0; i < 101; ++i) docs.push_back({"Общий " + to_string(i), "общий"});
-    corpus(docs);
-    build_index();
-    for (int offset : {0, 1, 49, 50, 51, 100, 101}) {
-        Query q{"общий", {}};
-        for (int id = offset + 1; id <= offset + 50 && id <= 101; ++id) q.ids.push_back(id);
-        std::istringstream out(run({"ir_search", "--index", "index", "--offset", to_string(offset),
-                                    "--limit", "50"}, q.text));
-        check_block(out, 1, q, 101);
-        CHECK(out.peek() == EOF);
-    }
 }
 
 void search_tests() {
     scenario("search.golden_and_errors", golden);
     scenario("search.random_expressions", random_queries);
     scenario("search.stem_normalization", normalization);
-    scenario("search.page_boundaries", pages);
 }

@@ -1,6 +1,5 @@
-#include "cli.h"
+#include "unit.h"
 
-#include <cmath>
 #include <map>
 
 using Postings = std::map<string, vector<int>>;
@@ -53,11 +52,26 @@ static void binary_contract() {
     }
 }
 
-static string frequencies(int memory, int status = 0) {
-    string file = "freq-" + to_string(memory) + ".tsv";
-    run({"ir_freq", "--corpus", "corpus.bin", "--profile", "base-v1",
-         "--memory-mib", to_string(memory), "--out", file}, "", status);
-    return status ? "" : read_file(file);
+static void reader() {
+    fixture();
+    build_index();
+    ir::IndexReader index{};
+    ir::Error error{};
+    CHECK(ir::index_open(&index, "index", &error));
+    CHECK(index.document_count == 6 && index.profile == ir::BASE);
+    ir::DocIdArray ids{};
+    CHECK(ir::index_lookup(&index, slice("институт"), &ids, &error));
+    CHECK(ids.size == 2 && ids.data[0] == 2 && ids.data[1] == 5);
+    CHECK(ir::index_lookup(&index, slice("нет"), &ids, &error));
+    CHECK(ids.size == 0);
+    ir::release(&ids);
+    ir::Buffer title{}, url{};
+    CHECK(ir::index_document(&index, 5, &title, &url, &error));
+    CHECK(string(title.data, title.size) == "Авиационный институт");
+    CHECK(string(url.data, url.size) == "https://fixture.invalid/005");
+    ir::release(&title);
+    ir::release(&url);
+    ir::index_close(&index);
 }
 
 static void multirun() {
@@ -70,7 +84,7 @@ static void multirun() {
     }
     corpus({{"Документ", words}});
     build_index("small");
-    build_index("large", "base-v1", 8);
+    build_index("large", ir::BASE, 8);
     string manifest = read_file("small/manifest.json");
     auto pos = manifest.find("\"initial_runs\"");
     CHECK(pos != string::npos);
@@ -99,14 +113,14 @@ static void multirun() {
 static void corruptions() {
     fixture();
     build_index();
-    build_index("stem", "stem-ru-v1");
+    build_index("stem", ir::STEM_RU);
     struct Mutation { string name; size_t offset; string value; };
     vector<Mutation> changes = {
         {"dict.bin", 0, "BADMAGIC"}, {"dict.bin", 8, little(99)},
         {"dict.bin", 96, little(UINT64_MAX, 8)}, {"dict.bin", 108, little(999)},
         {"postings.bin", 96, little(0)}, {"docs.bin", 96, little(0, 8)}
     };
-    auto reject = [] { run({"ir_inspect", "--index", "index", "--verify"}, "", 2); };
+    auto reject = [] { ir::Error error{}; CHECK(!valid_index("index", error) && error.code == 2); };
     for (const auto &change : changes) {
         string path = "index/" + change.name;
         string original = read_file(path);
@@ -122,38 +136,19 @@ static void corruptions() {
     reject();
 }
 
-static void zipf() {
-    corpus({{"", "кот кот пес А а Ё е"}});
-    std::istringstream rows(frequencies(1));
-    string line, term;
-    std::getline(rows, line);
-    CHECK(line == "rank\tterm\tcf\trelative_frequency\tzipf_expected");
-    double sum = 0, relative, predicted;
-    int n = 0, rank, cf;
-    for (auto word : {"а", "е", "кот", "пес"}) {
-        CHECK(rows >> rank >> term >> cf >> relative >> predicted);
-        ++n;
-        CHECK(rank == n && term == word && cf == (n == 4 ? 1 : 2));
-        CHECK(std::abs(relative - cf / 7.0) < 1e-10);
-        CHECK(std::abs(predicted - 7.0 / (1 + 0.5 + 1.0 / 3 + 0.25) / n) < 1e-8);
-        sum += predicted;
-    }
-    CHECK(!(rows >> line) && std::abs(sum - 7) < 1e-8);
-    corpus({});
-    frequencies(8, 2);
-    CHECK(read_file("stderr").find("Нет токенов") != string::npos);
-}
-
 static void preserve_existing() {
     fixture();
     build_index();
     string before = read_file("index/dict.bin");
-    run(index_args("index"), "", 2);
+    const unsigned char snapshot[32] = {1};
+    ir::Error error{};
+    CHECK(!ir::build_index("corpus.bin", "index", snapshot, ir::BASE, 1024 * 1024, &error));
+    CHECK(error.code == 2);
     CHECK(read_file("index/dict.bin") == before);
 }
 
 void index_tests() {
-    scenario("zipf.z01_z03_and_empty", zipf);
+    scenario("index.reader", reader);
     scenario("index.i01_i07_binary_contract", binary_contract);
     scenario("index.i02_i05_i06_i10_multirun", multirun);
     scenario("index.i08_i09_corruptions", corruptions);

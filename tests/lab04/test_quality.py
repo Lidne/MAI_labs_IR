@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-from make_fixtures import write_corpus
+from tests.common.make_fixtures import write_corpus
 
 SCRIPT = Path("src/lab04_stemming/evaluate.py").resolve()
 spec = importlib.util.spec_from_file_location("evaluate", SCRIPT)

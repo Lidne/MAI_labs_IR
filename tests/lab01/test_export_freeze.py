@@ -10,7 +10,7 @@ import tempfile
 import unittest
 import yaml
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src/lab02_crawler"))
 from storage import connect
 

@@ -10,7 +10,7 @@ COMMON = src/common/core.cpp
 TEXT = src/lab03_tokenization/text.cpp src/lab04_stemming/stem.cpp src/lab04_stemming/stem_en.cpp
 RUNS = src/common/runs.cpp
 READER = src/lab07_index/reader.cpp
-HEADERS = $(wildcard src/common/*.h src/lab03_tokenization/*.h src/lab07_index/*.h src/lab08_search/*.h)
+HEADERS = $(wildcard src/common/*.h src/lab03_tokenization/*.h src/lab05_zipf/*.h src/lab07_index/*.h src/lab08_search/*.h)
 PROGRAMS = ir_tokenize ir_stem ir_freq ir_index ir_inspect ir_search
 
 .PHONY: all profiles fixtures test test-core test-sanitize pipeline benchmark reports package migrate-biomed prepare-biomed collect-biomed status-biomed clean
@@ -30,8 +30,8 @@ $(BIN)/ir_tokenize: src/lab03_tokenization/main.cpp $(COMMON) $(TEXT) $(HEADERS)
 $(BIN)/ir_stem: src/lab04_stemming/main.cpp $(COMMON) $(TEXT) $(HEADERS) build/profiles_generated.h | $(BIN)
 	$(CXX) $(CXXFLAGS) $(COMMON) $(TEXT) $< -o $@
 
-$(BIN)/ir_freq: src/lab05_zipf/freq_main.cpp $(COMMON) $(RUNS) $(TEXT) $(HEADERS) build/profiles_generated.h | $(BIN)
-	$(CXX) $(CXXFLAGS) $(COMMON) $(RUNS) $(TEXT) $< -o $@
+$(BIN)/ir_freq: src/lab05_zipf/freq_main.cpp src/lab05_zipf/frequencies.cpp $(COMMON) $(RUNS) $(TEXT) $(HEADERS) build/profiles_generated.h | $(BIN)
+	$(CXX) $(CXXFLAGS) $(COMMON) $(RUNS) $(TEXT) src/lab05_zipf/frequencies.cpp $< -o $@
 
 $(BIN)/ir_index: src/lab07_index/index_main.cpp src/lab07_index/writer.cpp $(READER) $(COMMON) $(RUNS) $(TEXT) $(HEADERS) build/profiles_generated.h | $(BIN)
 	$(CXX) $(CXXFLAGS) $(COMMON) $(RUNS) $(TEXT) $(READER) src/lab07_index/writer.cpp $< -o $@
@@ -43,16 +43,21 @@ $(BIN)/ir_search: src/lab08_search/main.cpp src/lab08_search/search.cpp $(READER
 	$(CXX) $(CXXFLAGS) $(COMMON) $(TEXT) $(READER) src/lab08_search/search.cpp $< -o $@
 
 fixtures:
-	$(PYTHON) tests/make_fixtures.py
+	$(PYTHON) -m tests.common.make_fixtures
 
-TEST_SOURCES = tests/cli.cpp tests/test_text.cpp tests/test_index.cpp tests/test_search.cpp
+TEST_SOURCES = tests/common/unit.cpp tests/lab03/test_tokenization.cpp \
+	tests/lab04/test_stemming.cpp tests/lab05/test_zipf.cpp \
+	tests/lab07/test_index.cpp tests/lab08/test_search.cpp
 
-$(BIN)/ir_tests: $(TEST_SOURCES) tests/cli.h | $(BIN)
-	$(CXX) $(CXXFLAGS) $(TEST_SOURCES) -o $@
+TEST_MODULES = $(COMMON) $(RUNS) $(TEXT) src/lab05_zipf/frequencies.cpp \
+	$(READER) src/lab07_index/writer.cpp src/lab08_search/search.cpp
+
+$(BIN)/ir_tests: $(TEST_SOURCES) tests/common/unit.h $(TEST_MODULES) $(HEADERS) build/profiles_generated.h | $(BIN)
+	$(CXX) $(CXXFLAGS) -Isrc -Itests/common $(TEST_SOURCES) $(TEST_MODULES) -o $@
 
 .PHONY: test-cpp
-test-cpp: all fixtures $(BIN)/ir_tests
-	IR_BIN=$(BIN) $(BIN)/ir_tests
+test-cpp: fixtures $(BIN)/ir_tests
+	$(BIN)/ir_tests
 
 test: all fixtures $(BIN)/ir_tests
 	IR_BIN=$(BIN) $(PYTHON) src/common/validate.py --suite all

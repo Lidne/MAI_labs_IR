@@ -6,8 +6,8 @@ import subprocess
 import sys
 import unittest
 
-import test_crawler as crawler
-from test_search import BIN, decode_blocks, invoke, web
+from tests.lab02 import test_crawler as crawler
+from tests.lab08.test_search import BIN, decode_blocks, invoke, web
 
 
 class EndToEndTests(unittest.TestCase):

@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-from make_fixtures import write_corpus
+from tests.common.make_fixtures import write_corpus
 
 
 class EnglishPipelineTests(unittest.TestCase):

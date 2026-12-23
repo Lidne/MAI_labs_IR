@@ -2,9 +2,6 @@
 #include "index.h"
 #include <stdlib.h>
 #include <string.h>
-namespace ir {
-bool build_index(const char*, const char*, const unsigned char*, int, uint64_t, Error*);
-}
 int main(int argc, char** argv) {
     const char* corpus = nullptr;
     const char* output = nullptr;

@@ -11,7 +11,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
-from make_fixtures import write_corpus
+from tests.common.make_fixtures import write_corpus
 
 BIN = Path(os.environ.get("IR_BIN", "bin")).resolve()
 WEB_PATH = Path("src/lab08_search/web.py").resolve()
@@ -53,6 +53,15 @@ class SearchTests(unittest.TestCase):
     def test_page_boundaries_and_web(self):
         documents = [{"title": f'Общий <&> "{i}"', "body": "общий", "source": "test"} for i in range(101)]
         index = build(documents, self.path / "pages")
+        result = invoke("ir_search", "--index", index, "--limit", 1, data="a ||\r\nобщий")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(result.stdout, r"^BEGIN\t1\nERROR\t2\t[^\n]+\nEND\n"
+                                        r"BEGIN\t2\nOK\t101\nDOC\t1\t[^\n]+\nEND\n\Z")
+        for offset in (0, 1, 49, 50, 51, 100, 101):
+            result = invoke("ir_search", "--index", index, "--offset", offset, "--limit", 50, data="общий")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            expected = list(range(offset + 1, min(offset + 51, 102)))
+            self.assertEqual(decode_blocks(result.stdout), [(["OK", "101"], expected)])
         server = web.ThreadingHTTPServer(("127.0.0.1", 0), web.Handler)
         server.executable, server.index = str(BIN / "ir_search"), str(index)
         thread = threading.Thread(target=server.serve_forever, daemon=True)

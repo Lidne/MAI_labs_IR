@@ -10,7 +10,7 @@ import threading
 import unittest
 import yaml
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src/lab01_corpus"))
 from biomed_extract import extract_biomed, normalize_doi
 from biomed_discover import sitemap_locations, article_url
